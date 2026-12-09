@@ -19,8 +19,21 @@
 !/mall_of_america/
 !/denso_presentaiton/
 !/routes_lb1/
+!/attention/
+!/contingency_driving/
 
 # inside the allowed folders
+/contingency_driving/DTPP/
+/contingency_driving/MIND/
+/contingency_driving/BeTop/
+/contingency_driving/carla_adapters/map_cache/
+/attention/models/
+/attention/logs/
+/attention/preview/
+/attention/calib.json
+/attention/report/figs/
+/attention/report/*.pdf
+/attention/report/*.docx
 # built sites (osm, imagery, detections, xodr) are data
 /geo_scenes/*/
 /geo_scenes/__pycache__/

@@ -1,0 +1,55 @@
+CONTINGENCY DRIVING  (carla_ws/contingency_driving)
+====================================================
+Three "plan against several futures at once" pipelines, cloned here unmodified, plus CARLA adapters in carla_adapters/.
+All adapters read a CARLA free-roam log (RIFT/scripts/freeroam.py --log X.npz: every car's pose at 10 Hz, which cars the
+RIFT policy drove) and the town's OpenDRIVE map (cached once in carla_adapters/map_cache/<Town>.pkl; a CARLA server is
+only needed to build that cache). The other cars replay the log; the ego is driven by the planner under test.
+
+DTPP   https://github.com/MCZhi/DTPP          ICRA'24, Huang (NTU) / Karkus, Ivanovic, Chen, Pavone (NVIDIA)
+  "Differentiable joint conditional prediction and cost evaluation for tree policy planning"
+  Idea: build a TREE of ego trajectories (3 s branches, then 8 s), and for every branch predict how the 10 nearest cars
+  respond to THAT branch (conditional prediction); a learned scorer ranks branches by those predictions; pick the best.
+  Checkpoint shipped: DTPP/base_model.pth (nuPlan-trained). Needs the nuPlan devkit only for data; the adapter replaces it.
+  Adapter: carla_adapters/dtpp_carla.py (env dtpp, py3.10, torch 2.8 cu128). Kept: encoder/decoder, spline trajectory
+  generator, two-stage tree, scorer, selection rule. Replaced: nuPlan vector map -> OpenDRIVE lanes/route lanes, nuPlan
+  tracked objects -> log agents, nuPlan roadblock path search -> OpenDRIVE successor search (same Bezier + spline refinement
+  and the same path cost). dtpp_shim/common_utils.py supplies the Pacifica constants their model files import.
+  Closed loop: the ego takes the chosen branch's own pose, speed and acceleration at +0.1 s each step (nuPlan's tracker
+  follows the planned velocity profile; deriving speed from the first 0.1 s of position freezes it, because every spline
+  profile starts with the current speed and acceleration). Because the log is non-reactive, a logged car whose next pose
+  would have the (now slower) ego directly ahead in its lane pauses its replay instead of driving through the ego; it stays
+  on its logged path ("followers yielding" counter in the video). Result on rift5, 30 s: 0 ego collisions, 0.3 s per plan.
+  Video: candidate paths, the whole scored tree (colour = learned score), first-stage branches, the chosen branch, the
+  conditional predictions for the chosen branch (orange dashed) against the cars' logged paths (green).
+
+MIND   https://github.com/HKUST-Aerial-Robotics/MIND   arXiv 2408.13742, Li, Zhang, Liu, Shen (HKUST)
+  "Multi-modal Integrated prediction aNd Decision-making with adaptive interaction modality exploration"
+  Idea: a scene predictor (SIMPL) gives joint multi-modal futures for all cars; AIME branches a SCENARIO TREE only where the
+  interaction modality actually splits (adaptive branching, bounded uncertainty per branch); an iLQR contingency optimiser
+  then solves one ego TRAJECTORY TREE that shares a trunk and branches per scenario; the first control is executed.
+  Checkpoint shipped: MIND/planners/mind/check_points/20240121-172745.tar (Argoverse 2). Has its own closed-loop simulator
+  (nonreactive replay of the other agents), which is exactly what a CARLA log provides.
+  Adapter: carla_adapters/mind_carla.py (env mind, py3.10, torch 2.8 cu128, Theano 1.0.5 for their iLQR autodiff, with
+  NumPy's removed aliases restored at import). Kept: scenario tree + AIME, network, iLQR trajectory tree, replay agents,
+  kinematic ego, their renderer. Replaced: Argoverse lane graph -> OpenDRIVE segments with the same 15 m / 10-node cut and
+  the same per-node attributes (lane type, intersection, crossable left/right from marking types, has-neighbour flags),
+  semantic/target lanes -> chains of OpenDRIVE segments (the ego's target lane follows what the logged ego actually drove),
+  Argoverse map drawing -> OpenDRIVE boundaries. MIND runs at 0.02 s with 10 Hz replanning, as in their demos.
+  Replay followers yield exactly as in the DTPP adapter (a logged car whose next pose has the ego right ahead in its lane
+  pauses on its logged path); without it a replayed car rams the MIND ego from behind, the iLQR swerves into a loop, the
+  ego leaves its target lane and every predicted scene is pruned (their "No end node" assertion, which stops their own
+  simulator; the adapter keeps the last control for that 0.1 s and replans). MIND is slow here: 3 to 6 s per plan (Theano
+  iLQR on CPU), 25 s of driving takes about 15 min.
+  Video: their own drawing: light-blue bands = scenario tree (predicted futures with covariance, branching where modes
+  split), darker band = ego trajectory tree, green = target lane, purple = recent history.
+
+BeTop  https://github.com/OpenDriveLab/BeTop   NeurIPS'24, Liu, Chen, Qiao, Lv, Li (OpenDriveLab / NTU)
+  "Reasoning multi-agent behavioral topology" (braid theory over future trajectories; BeTopNet = prediction + planning)
+  STATUS: NOT RUNNABLE HERE. The repository releases only the Waymo Open Motion Dataset PREDICTION pipeline; the nuPlan
+  planning pipeline is listed as done in the README's TODO but is not in the repo, and the single release ("womd") ships
+  only intention-point cluster files (vehicle_6.pkl, pedestrian_6.pkl, cyclist_6.pkl, cluster_64_center_dict.pkl), no model
+  weights. Training BeTopNet needs WOMD (3 to 4 TB cached) plus custom CUDA ops (knn/attention from EQNet) built against
+  TensorFlow 2.12 / torch 1.12. So there is no checkpoint to adapt. Kept cloned for reference; revisit if weights appear.
+
+Logs used: selected_runs/rift/rift5.npz (Town05 ring road, 5 RIFT cars + 40 Traffic-Manager cars, 90 s).
+Outputs: selected_runs/contingency/*.mp4

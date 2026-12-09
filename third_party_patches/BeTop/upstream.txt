@@ -1,0 +1,2 @@
+url: https://github.com/OpenDriveLab/BeTop.git
+commit: 9f7dcce5fed928e7f486f36e4d940023ef791302

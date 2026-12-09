@@ -1,0 +1,2 @@
+url: https://github.com/HKUST-Aerial-Robotics/MIND.git
+commit: 1882eb6d9d5e83b550cdd2ed5785acf60882d88e

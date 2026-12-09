@@ -549,6 +549,40 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
     env qcnet: torch 2.8+cu128, torchvision 0.23, torch_geometric 2.8.1 + torch_scatter/torch_cluster wheels (data.pyg.org, torch-2.8.0+cu128),
       pytorch-lightning 2.4, carla 0.9.15 (freeze: env/requirements_qcnet_full.txt). Checkpoint from the README's Google Drive link (gdown).
 
+  §18 CONTINGENCY DRIVING (contingency_driving/: DTPP, MIND, BeTop clones + carla_adapters/; full notes in contingency_driving/README.txt)
+    All three plan against SEVERAL futures at once. Adapters replay a CARLA free-roam log (rift_freeroam.sh ... --log X.npz) with the
+    planner under test driving the ego; the map comes from the town's OpenDRIVE file offline (carla_adapters/map_cache/<Town>.pkl is
+    built by the CARLA client library from carla/CarlaUE4/Content/Carla/Maps/OpenDrive/<Town>.xodr, no server needed).
+    DTPP (ICRA'24, tree policy planning with ego-CONDITIONED prediction; env dtpp):
+      ~/miniconda3/envs/dtpp/bin/python contingency_driving/carla_adapters/dtpp_carla.py --log selected_runs/rift/rift5.npz --town Town05
+          --start 5 --duration 30 --out selected_runs/contingency/dtpp_rift5_town05.mp4 [--closed-loop 0 to replay the ego instead]
+      kept: their encoder/decoder (base_model.pth), spline speed profiles, two-stage tree (3 s then 8 s), learned scorer, selection rule.
+      replaced: nuPlan map/agents/roadblock paths -> OpenDRIVE lanes + log agents + successor search; dtpp_shim/ supplies the Pacifica
+      constants their model files import. Video: grey dashed candidate paths; thin coloured = every scored branch (viridis = score);
+      black = first-stage branches kept; red = chosen; orange dashed = the 10 nearest cars' futures AS PREDICTED IF THE EGO TAKES THE
+      CHOSEN BRANCH (display-smoothed: the decoder regresses each 0.1 s step independently and its raw output carries ~0.3 m step
+      noise even on idealised inputs, verified); green = their logged paths. Plan 0.3 s on this GPU. Closed loop: the ego takes
+      the chosen branch's pose + speed + acceleration at +0.1 s (do NOT derive speed from the first 0.1 s of position: every
+      spline profile starts at the current speed/acceleration, so the speed never changes and the ego ploughs through traffic,
+      which is what the first run did). Log replay is non-reactive, so a logged car whose next pose has the slower ego right
+      ahead in its lane pauses its replay (stays on its logged path) instead of ramming the ego. rift5, 30 s: 0 collisions.
+      --debug 1 prints per plan: ego speed, chosen branch end speed, score, collision feature, lead car and its prediction.
+    MIND (HKUST 2024, scenario tree with adaptive branching + iLQR trajectory tree; env mind, needs Theano 1.0.5 for their autodiff):
+      ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_carla.py --log selected_runs/rift/rift5.npz --town Town05
+          --start 5 --duration 25 --out selected_runs/contingency/mind_rift5_town05.mp4
+      kept: scenario tree + AIME branching, SIMPL scene predictor + checkpoint, iLQR contingency optimiser, replay agents, kinematic ego,
+      their renderer. replaced: Argoverse lane graph -> OpenDRIVE segments cut the same way (15 m, 10 nodes, same attributes), semantic /
+      target lanes -> OpenDRIVE chains (the ego's target lane follows the logged ego), map drawing. Video (theirs): light-blue bands =
+      scenario tree (predicted futures with covariance, branching where interaction modes split), darker band = ego trajectory tree
+      (shared trunk, one branch per scenario), green = target lane, purple = history. Runs at 0.02 s with 10 Hz replanning; slow
+      (several seconds per plan: their demos take ~10 min for 10 s).
+      Theano on numpy>=1.24 / setuptools>=60: removed aliases restored at import (np.bool etc.), setuptools<60 pinned in env mind.
+      Replay followers yield as in dtpp_carla.py (else a logged car rams the ego from behind, the iLQR loops, the ego leaves the
+      target lane and their scenario tree asserts "No end node"; the adapter then keeps the last control and replans next tick).
+      MIND_DEBUG_FAIL=1 dumps the scenario-tree leaves at the first failed plan and exits.
+    BeTop (NeurIPS'24 behavioural topology): NOT runnable - the repo releases only the WOMD prediction code, no weights (release 'womd'
+      holds intention-cluster pkl files only), the nuPlan planning pipeline is not in the repo. Cloned for reference.
+
   §16 CTG++ (NVlabs/CTG, "Language-Guided Traffic Simulation via Scene-Level Diffusion"; code ~/carla_ws/CTG, env ctg, adapter ctg_carla/)
     What it is: a scene-level diffusion model (nuScenes-trained, 3.1 s history -> 5.2 s joint future for every car in the scene) whose
     sampling is steered by differentiable GUIDANCE LOSSES at every denoising step: collision avoidance, stay on the road, target speed,
@@ -674,3 +708,29 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
     WEB APP (search -> bird's-eye -> BUILD -> DRIVE): python geo_scenes/site_app.py   then open http://localhost:8765
       type a place/address (Nominatim) or "lat, lon", pan the ESRI satellite map, click to set the centre, choose 240-560 m, BUILD (~1 min),
       DRIVE starts the CARLA server if needed and the driving window on DISPLAY :1; STOP ends both. Log and phase shown in the panel.
+
+=============================
+13. DRIVER ATTENTION DEMO (Tesla-style cabin monitor: webcam gaze -> in-car CARLA drive)   [ATTENTION]
+=============================
+    bash ~/carla_ws/attention/run.sh                 # starts server (if needed) + eye tracker window + fullscreen driver-seat view
+    bash ~/carla_ws/attention/run.sh --windowed      # 1600x900 window instead of fullscreen; --cars 40 --walkers 40 --map Town10HD_Opt
+    bash ~/carla_ws/attention/tracker.sh             # only the webcam eye-tracking app (debug window; gaze stream on UDP 5600)
+    bash ~/carla_ws/attention/stop.sh                # stop tracker + driving window + server
+Calibrate first: in the tracker window press K, look at each of the 5 dots on the fullscreen target, SPACE after each
+(saved to attention/calib.json and reloaded next time). C = quick centre-only calibration. F mirrors the preview.
+Driving window: the car drives itself (autopilot) in city traffic; P toggles autopilot, WASD/Space takes over (returns to
+autopilot 4 s after the last key), TAB driver-seat/hood view, M mirrors, B hazard boxes, G gaze dot, R respawn, ESC quit.
+Monitor: gaze zone (ROAD / MIRROR_L / MIRROR_R / MIRROR_REAR / DASH / OFF / NO_FACE / EYES_CLOSED), eyes-off timer with a
+speed-dependent limit (2.0 s <30 km/h, 1.4 s <70, 1.0 s above), blue bar -> red "PAY ATTENTION" -> strike; 3 strikes =
+autopilot disengaged for 60 s (you must drive). Drowsiness = PERCLOS > 0.25 over 60 s or an eye closure > 0.5 s.
+Hazards (cars/pedestrians < 45 m ahead) are boxed: green = you looked at it, orange = not yet, red = MISSED (1.5 s unseen).
+Every frame is logged to attention/logs/attention_<timestamp>.csv (zone, eyes-off, strikes, score, hazards seen/missed).
+Context-weighted ATTENTION SCORE (team formula, attention/score.py): risk = clip(D - S + beta*z); D = scene demand from
+TTC / headway to the lead car in my lane, nearest pedestrian, junction, weather; S = attention supply from the current
+off-road glance, eyes-off ratio over 10 s, PERCLOS and hands-off (autopilot with no Shift/WASD for 30 s; tap Shift =
+hands on the wheel). Risk above theta0 = 0.2 costs 20 pts per risk-second, attentive minutes in demanding scenes earn
+credit; the score is normalised per 100 km (--km-floor 100 makes a short drive read as 100 - net points; the raw
+per-km value is shown too). The bird's-eye inset (V) paints the driven trail coloured by risk with event starts marked;
+C cycles weather (clear / sunset / rain / night_rain -> W = 0 / 0.5 / 0.5 / 1). After a drive:
+    python ~/carla_ws/attention/trip_map.py ~/carla_ws/attention/logs/attention_<ts>.csv    # trail map + D/S/risk/score timeline PNG
+Envs: tracker runs in conda env `gaze` (mediapipe), the sim side in `b2d`. --fake-gaze replaces the tracker for tests.

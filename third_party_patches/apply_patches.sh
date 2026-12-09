@@ -5,11 +5,12 @@
 # from each project's own release page (see SETUP.txt).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); WS=$(cd "$HERE/.." && pwd)
-names=("$@"); [ ${#names[@]} -eq 0 ] && names=(Bench2Drive LEAD CaRL SimLingo DriveMoE BridgeDrive WA-JEPA RIFT CRAFT CTG QCNet)
+names=("$@"); [ ${#names[@]} -eq 0 ] && names=(Bench2Drive LEAD CaRL SimLingo DriveMoE BridgeDrive WA-JEPA RIFT CRAFT CTG QCNet DTPP MIND BeTop)
 for name in "${names[@]}"; do
     src=$HERE/$name; [ -f "$src/upstream.txt" ] || { echo "no patch set for $name"; continue; }
     url=$(sed -n 's/^url: //p' "$src/upstream.txt"); commit=$(sed -n 's/^commit: //p' "$src/upstream.txt")
     dst=$WS/$name; [ "$name" = WA-JEPA ] && dst=$HOME/WA-JEPA
+    case $name in DTPP|MIND|BeTop) dst=$WS/contingency_driving/$name;; esac
     if [ ! -d "$dst/.git" ]; then echo "cloning $url -> $dst"; git clone --recursive "$url" "$dst"; fi
     ( cd "$dst"; git checkout -q "$commit"
       if [ -s "$src/changes.diff" ]; then git apply --3way "$src/changes.diff" && echo "$name: diff applied" || echo "$name: diff needs manual merge (see git status)"; fi
