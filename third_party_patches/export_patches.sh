@@ -5,7 +5,7 @@
 # Run from anywhere:  bash third_party_patches/export_patches.sh
 set -u
 WS=$(cd "$(dirname "$0")/.." && pwd); OUT=$WS/third_party_patches
-SKIP='ckpt/|checkpoint|results/|outputs/|testing_log/|\.parquet$|\.msgpack\.xz$|\.nuboard$|\.mov$|\.pdf$|eval_[a-z0-9]+/|__pycache__|\.pyc$|\.pt$|\.pth$|\.ckpt$|\.safetensors$|\.mp4$|\.avi$|\.png$|\.jpg$|\.npy$|\.egg-info|CARLA_0915|Bench2DriveZoo|(^|/)test\.json$|\.log$|^data/|^log/|model_ckpt/|\.pkl$|\.pt\.|wandb/'
+SKIP='ckpt/|checkpoint|results/|outputs/|testing_log/|_configtest|\.parquet$|\.msgpack\.xz$|\.nuboard$|\.mov$|\.pdf$|eval_[a-z0-9]+/|__pycache__|\.pyc$|\.pt$|\.pth$|\.ckpt$|\.safetensors$|\.mp4$|\.avi$|\.png$|\.jpg$|\.npy$|\.egg-info|CARLA_0915|Bench2DriveZoo|(^|/)test\.json$|\.log$|^data/|^log/|model_ckpt/|\.pkl$|\.pt\.|wandb/'
 export_repo() {   # export_repo <name> <path>
     local name=$1 repo=$2 dst=$OUT/$1
     [ -d "$repo/.git" ] || { echo "skip $name: not a git repo"; return; }
