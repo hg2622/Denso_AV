@@ -185,3 +185,7 @@ work was done). This file is the map of the repo plus the dependency list.
   bash tour44_drive.sh 5                                                   # drive scenario type 5 yourself
   bash stop_all.sh                                                         # always stop the server after tests (GPU)
   Everything else: COMMANDS.txt.
+
+# contingency planners, native simulators (Dec 2026): env nuplan = python 3.9 + nuplan-devkit (contingency_driving/nuplan-devkit, tag
+# nuplan-devkit-v1.2, requirements with hydra-core==1.1.1) + torch cu128 + pytorch-lightning<2.3; data under contingency_driving/nuplan/hf.
+# env mind additionally carries site-packages/sitecustomize.py (NumPy alias restore for Theano). See COMMANDS.txt §18.

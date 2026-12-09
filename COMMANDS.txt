@@ -580,6 +580,41 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
       Replay followers yield as in dtpp_carla.py (else a logged car rams the ego from behind, the iLQR loops, the ego leaves the
       target lane and their scenario tree asserts "No end node"; the adapter then keeps the last control and replans next tick).
       MIND_DEBUG_FAIL=1 dumps the scenario-tree leaves at the first failed plan and exits.
+    LIVE IN CARLA (after the log-replay versions; needs a running server: bash carla_server.sh):
+      ~/miniconda3/envs/dtpp/bin/python contingency_driving/carla_adapters/dtpp_live.py --town Town05 --duration 45 --record selected_runs/contingency/dtpp_live_town05.mp4
+      ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_live.py --town Town05 --duration 25 --record selected_runs/contingency/mind_live_town05.mp4
+      live_common.py: synchronous CARLA at 0.1 s, ego (Lincoln) spawned on a long junction-free stretch, --npcs Traffic-Manager cars kept
+      around it (TM at -50 %% of the 30 km/h Town05 limit, i.e. ~45 km/h, so traffic flows near the planners' ~13 m/s target as in nuPlan /
+      Argoverse), collision sensor, top-down camera (52 m) recorded with a HUD, debug polylines in the world (dark + thin: debug primitives
+      are emissive and bloom), ego actuation by velocity tracking (the planner's pose 0.1 s ahead at the plan's own speed; physics on, no
+      teleport). dtpp_core.py / mind_core.py hold the planner + map code shared with the log-replay scripts.
+      DTPP live: 0.18 s per plan (real time); the ego's acceleration fed back to the planner is the one its previous plan commanded (a
+        finite difference stays ~0 for a C2 speed profile and pins the speed). Known behaviour of the released model: it is timid. Its
+        scorer's learned weights are speed 0.27, acceleration 0.62, jerk 0.51 vs ~2.6 on each of the four learned interaction features,
+        so any car ahead (even 60-150 m) outweighs progress: from 3 m/s on an empty road it reaches only 15 km/h after 8 s, and behind
+        slower traffic it brakes to a crawl and recovers slowly (verified offline with synthetic inputs, see §18 notes in README.txt).
+      MIND live: 3-6 s per plan (Theano iLQR on CPU); CARLA waits (synchronous), 25 s of driving records in ~25 min. MIND's control
+        (acc, steer) is integrated with their kinematic bicycle for 0.1 s and the car tracks that pose; its 5 s observation history is
+        filled during a warm-up drive along the lane.
+    NATIVE SIMULATORS (their own code, their own data; the fairest view of each method):
+      MIND on Argoverse 2 (their closed-loop replay simulator, 4 demo scenarios shipped in MIND/data):
+        ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/run_mind_native.py --config configs/demo_1.json   (demo_1..4)
+        -> MIND/outputs/demo_N/<seq>_demo_N.mov (their renderer); copies in selected_runs/contingency/native/. ~6 min each (sim 500 steps
+        of 0.02 s + 16-process matplotlib render). env mind has a sitecustomize.py restoring np.bool etc. for Theano in EVERY interpreter
+        (their renderer spawns worker processes, so patching only the entry script is not enough).
+      DTPP on nuPlan (their test.py harness: nuPlan devkit simulation, LQR tracker + kinematic bicycle, nuPlan metrics):
+        env nuplan (py3.9): nuplan-devkit tag nuplan-devkit-v1.2 cloned to contingency_driving/nuplan-devkit, requirements with
+        hydra-core==1.1.1 (the pinned 1.1.0rc1 needs an omegaconf that left PyPI), torch 2.8+cu128, pytorch-lightning<2.3; `pip install -e .`
+        data: contingency_driving/nuplan/hf/nuplan_data = the 4 nuPlan maps (1.4 GB) + ONE nuplan-v1.1 mini log (Las Vegas, 0.34 GB) from the
+        HF mirror runfuture/nuplan-mini-sample (the official download needs a nuPlan account; the full mini split is not mirrored).
+        ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/run_dtpp_nuplan.py --test_type closed_loop_reactive_agents --scenarios_per_type 2
+            (also closed_loop_nonreactive_agents | open_loop_boxes; --types a,b to restrict; same as their test.py minus the blocking nuBoard)
+        ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_render.py --logs 'contingency_driving/DTPP/testing_log/closed_loop_reactive_agents/DTPP_planner/*/simulation/*/*/*/*.msgpack.xz' --out selected_runs/contingency/native
+            renders the nuPlan simulation logs (what nuBoard replays) to mp4: lanes, ego + DTPP trajectory, nuPlan agents, human path.
+        metrics: DTPP/testing_log/<type>/DTPP_planner/<time>/aggregator_metric/*.parquet (nuPlan closed-loop score per scenario).
+        result (Dec 2026, 6 scenarios, reactive): nuPlan closed-loop score 0.91 (progress along expert route 0.71, collisions/drivable/
+        TTC/speed-limit/comfort all 1.0); videos selected_runs/contingency/native/dtpp_nuplan_*.mp4, table dtpp_nuplan_closed_loop_reactive_metrics.txt.
+        MIND demos 1-4 -> selected_runs/contingency/native/mind_av2_demo_{1..4}.mp4 (20 s each, their renderer).
     BeTop (NeurIPS'24 behavioural topology): NOT runnable - the repo releases only the WOMD prediction code, no weights (release 'womd'
       holds intention-cluster pkl files only), the nuPlan planning pipeline is not in the repo. Cloned for reference.
 

@@ -43,6 +43,28 @@ MIND   https://github.com/HKUST-Aerial-Robotics/MIND   arXiv 2408.13742, Li, Zha
   Video: their own drawing: light-blue bands = scenario tree (predicted futures with covariance, branching where modes
   split), darker band = ego trajectory tree, green = target lane, purple = recent history.
 
+LIVE IN CARLA (carla_adapters/dtpp_live.py, mind_live.py, shared live_common.py; planner code in dtpp_core.py / mind_core.py)
+  The log-replay scripts above are matplotlib renders of a recorded CARLA run (made while the server could not start). The live
+  scripts run the same planner code inside CARLA: the ego is a CARLA vehicle with physics, Traffic-Manager cars react to it, and
+  the clip is a top-down camera with the planner's outputs drawn into the world (DTPP: candidate paths, scored tree, chosen
+  branch, conditional predictions; MIND: scenario tree, ego trajectory tree, target lane). Traffic is set to ~45 km/h (Town05
+  limits are 30 km/h) so it flows near the planners' targets, as the data they were trained on does.
+  DTPP is timid by construction of its released scorer (weights: speed 0.27, |acc| 0.62, jerk 0.51, four learned interaction
+  features ~2.6 each): offline with synthetic inputs, from 3 m/s on an EMPTY road it chooses only 15 km/h after 8 s, and with a
+  car 60 m ahead at 8 m/s it chooses to stop; at 10 m/s on an empty road it holds 36-40 km/h, never the 13 m/s limit. In traffic
+  it therefore follows at a distance, over-brakes when catching up and recovers slowly. The feature construction was checked
+  against nuPlan's (column orders, frames, traffic-light one-hot), so this is the model, not the adapter.
+  MIND live runs at its own 10 Hz planning rate with CARLA waiting for each plan (3-6 s).
+
+NATIVE RUNS (each method in its own simulator, untouched code and data)
+  MIND: run_mind_native.py wraps their run_sim.py on the four Argoverse 2 demo scenarios in MIND/data (nonreactive replay of the
+  logged agents, MIND drives the AV). Output: their renderer's .mov per demo.
+  DTPP: run_dtpp_nuplan.py is their test.py without the nuBoard server, on nuPlan maps + one nuPlan mini log (see COMMANDS §18
+  for where the data came from). nuPlan simulates the ego with an LQR tracker + kinematic bicycle from DTPP's trajectory; agents
+  replay the log (nonreactive) or follow IDM (reactive); nuPlan computes its closed-loop metrics. nuplan_render.py turns the
+  simulation logs into mp4 (nuBoard is interactive only).
+  Note: these two are NOT comparable with each other (different datasets, agents, metrics); each is comparable with its paper.
+
 BeTop  https://github.com/OpenDriveLab/BeTop   NeurIPS'24, Liu, Chen, Qiao, Lv, Li (OpenDriveLab / NTU)
   "Reasoning multi-agent behavioral topology" (braid theory over future trajectories; BeTopNet = prediction + planning)
   STATUS: NOT RUNNABLE HERE. The repository releases only the Waymo Open Motion Dataset PREDICTION pipeline; the nuPlan

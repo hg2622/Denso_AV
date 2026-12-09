@@ -38,45 +38,10 @@ os.makedirs(os.path.dirname(a.out), exist_ok=True)
 
 # ------------------------------------------------------------------ CARLA map -> MIND lane graph + semantic lanes
 polys = load_or_build(a.town)
-def seg_record(p):
-    return dict(cl=p['center'][:, :2].astype(np.float64), lane_type=0, intersect=int(p['is_int']), cross_left=cross_class(p['left_type']),
-                cross_right=cross_class(p['right_type']), left=int(p['left_nb'] is not None), right=int(p['right_nb'] is not None))
-records = [seg_record(p) for p in polys]; seg_centers = np.array([r['cl'].mean(0) for r in records])
-
-def update_lane_graph_from_carla(map_data, orig, rot):
-    """Same output as MIND's update_lane_graph_from_argo, from CARLA segments within --radius of the ego."""
-    node_ctrs, node_vecs, lane_type, intersect, cross_left, cross_right, left, right, lane_ctrs, lane_vecs = ([] for _ in range(10))
-    NUM_SEG_POINTS, SEG_LENGTH = 10, 15.0
-    near = np.where(np.linalg.norm(seg_centers - np.asarray(orig)[None], axis=1) < a.radius)[0]
-    for i in near:
-        r = map_data[i]; cl_ls = LineString(r['cl']); num_segs = max(int(math.floor(cl_ls.length / SEG_LENGTH)), 1); ds = cl_ls.length / num_segs
-        for s_i in range(num_segs):
-            pts = np.array([cl_ls.interpolate(s).coords[0] for s in np.linspace(s_i * ds, (s_i + 1) * ds, NUM_SEG_POINTS + 1)])
-            ctrln = (pts - orig).dot(rot); anch_pos = ctrln.mean(0); dv = ctrln[-1] - ctrln[0]
-            if np.linalg.norm(dv) < 1e-3: continue
-            anch_vec = dv / np.linalg.norm(dv); anch_rot = np.array([[anch_vec[0], -anch_vec[1]], [anch_vec[1], anch_vec[0]]])
-            lane_ctrs.append(anch_pos); lane_vecs.append(anch_vec); ctrln = (ctrln - anch_pos).dot(anch_rot)
-            node_ctrs.append(((ctrln[:-1] + ctrln[1:]) / 2).astype(np.float32)); node_vecs.append((ctrln[1:] - ctrln[:-1]).astype(np.float32))
-            lt = np.zeros(3); lt[r['lane_type']] = 1; lane_type.append(np.repeat(lt[None], NUM_SEG_POINTS, 0))
-            intersect.append(np.full(NUM_SEG_POINTS, r['intersect'], np.float32))
-            cl = np.zeros(3); cl[r['cross_left']] = 1; cross_left.append(np.repeat(cl[None], NUM_SEG_POINTS, 0))
-            cr = np.zeros(3); cr[r['cross_right']] = 1; cross_right.append(np.repeat(cr[None], NUM_SEG_POINTS, 0))
-            left.append(np.full(NUM_SEG_POINTS, r['left'], np.float32)); right.append(np.full(NUM_SEG_POINTS, r['right'], np.float32))
-    g = dict(node_ctrs=np.stack(node_ctrs).astype(np.float32), node_vecs=np.stack(node_vecs).astype(np.float32), lane_ctrs=np.array(lane_ctrs, np.float32), lane_vecs=np.array(lane_vecs, np.float32),
-             lane_type=np.stack(lane_type).astype(np.int16), intersect=np.stack(intersect).astype(np.int16), cross_left=np.stack(cross_left).astype(np.int16), cross_right=np.stack(cross_right).astype(np.int16),
-             left=np.stack(left).astype(np.int16), right=np.stack(right).astype(np.int16))
-    g['num_nodes'] = g['node_ctrs'].shape[0] * g['node_ctrs'].shape[1]; g['num_lanes'] = g['lane_ctrs'].shape[0]; return g
-st_mod.update_lane_graph_from_argo = update_lane_graph_from_carla   # the scenario tree calls this name on lcl_smp.map_data
-
-def lane_info_arrays(seq):
-    """MIND's per-point info list for a semantic lane: [intersect(N), lane_type(N,3), cross_left(N,3), cross_right(N,3), left(N), right(N)]."""
-    n_pts = []; recs = []
-    for k, s in enumerate(seq):
-        n = len(polys[s]['center']) - (0 if k == 0 else 1); n_pts.append(n); recs.append(records[s])
-    def rep(fn): return np.concatenate([np.repeat(np.asarray(fn(r), np.float32)[None], n, 0) for r, n in zip(recs, n_pts)], 0)
-    onehot = lambda i: np.eye(3, dtype=np.float32)[i]
-    return [rep(lambda r: r['intersect']).reshape(-1), rep(lambda r: onehot(r['lane_type'])), rep(lambda r: onehot(r['cross_left'])), rep(lambda r: onehot(r['cross_right'])),
-            rep(lambda r: r['left']).reshape(-1), rep(lambda r: r['right']).reshape(-1)]
+from mind_core import MindMap  # noqa: E402  (shared with mind_live.py)
+M = MindMap(polys, a.radius); records = M.records; seg_centers = M.seg_centers
+st_mod.update_lane_graph_from_argo = M.update_lane_graph   # the scenario tree calls this name on lcl_smp.map_data
+lane_info_arrays = M.lane_info_arrays
 
 # ------------------------------------------------------------------ the log -> agents
 L = load_log(a.log); log, role, ext, ids, ego_j, T = L['log'], L['role'], L['ext'], L['ids'], L['ego_j'], L['T']

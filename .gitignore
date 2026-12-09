@@ -26,6 +26,9 @@
 /contingency_driving/DTPP/
 /contingency_driving/MIND/
 /contingency_driving/BeTop/
+/contingency_driving/nuplan/
+/contingency_driving/nuplan-devkit/
+/contingency_driving/DTPP/testing_log/
 /contingency_driving/carla_adapters/map_cache/
 /attention/models/
 /attention/logs/
