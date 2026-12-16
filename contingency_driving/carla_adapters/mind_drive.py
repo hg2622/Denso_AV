@@ -1,0 +1,106 @@
+"""Drive the AV yourself inside MIND's Argoverse 2 closed-loop simulator (keyboard).
+
+    ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_drive.py --config configs/demo_4.json [--chaos all] [--duration 20]
+
+What is theirs: the Simulator (Argoverse 2 scenario + HD map, replayed agents at 0.02 s), the AV's kinematic bicycle model
+(kine_propagate with their VehicleParam limits: 15 m/s, 45 deg steer, 6 m/s^2). What is ours: KeyboardAgent, a CustomizedAgent
+whose plan() returns your (acceleration, steering) instead of MIND's, the pygame top-down view, optional chaos cars.
+Rates: physics and keyboard 50 Hz (their 0.02 s step), render 25 Hz. MIND itself needs 3 to 6 s per plan here, so it is not
+run as a live advisor (the view would freeze); use mind_chaos.py / run_mind_native.py to watch MIND drive the same scene.
+Beyond the scenario's 11 s the replayed agents freeze in place (their logs end); the map and the scripted cars keep working.
+"""
+import argparse, math, os, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__)); MIND = os.path.abspath(os.path.join(HERE, '..', 'MIND'))
+sys.path.insert(0, HERE); sys.path.insert(0, MIND); os.chdir(MIND)
+import numpy as np
+for _n, _t in (('bool', bool), ('int', int), ('float', float), ('complex', complex), ('object', object)):
+    if not hasattr(np, _n): setattr(np, _n, _t)
+from shapely.geometry import Polygon as ShPoly
+from simulator import Simulator
+from agent import CustomizedAgent, NonReactiveAgent, MINDAgent
+from drive_common import KeyState, TopDown
+
+ap = argparse.ArgumentParser(); ap.add_argument('--config', required=True); ap.add_argument('--duration', type=float, default=20.0)
+ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
+ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds and exit'); ap.add_argument('--snapshot', default='')
+a = ap.parse_args()
+if a.selftest: os.environ['SDL_VIDEODRIVER'] = 'dummy'
+
+
+class KeyboardAgent(CustomizedAgent):
+    """MIND's CustomizedAgent with the planner replaced by the keyboard: plan() sets ctrl = (acc, steer) in their units."""
+    keys = None
+    def init_planner(self, cfg_dir): pass
+    def update_observation(self, agents): pass
+    def plan(self):
+        k = self.keys; v = float(self.state[2])
+        acc = 4.0 * k.throttle - 6.0 * k.brake - (8.0 if k.handbrake else 0.0) - 0.1 - 0.004 * v * v
+        if v < 0.05 and acc < 0: acc = 0.0
+        self.ctrl = np.array([acc, k.steer * 0.5 / (1.0 + 0.08 * v)], np.float64); return True, None
+
+
+sim = Simulator(a.config); sim.init_sim(); keys = KeyState(); KeyboardAgent.keys = keys
+# swap the MIND AV for the keyboard AV (same id, log history, bbox, colour, kinematic parameters)
+av_old = next(x for x in sim.agents if isinstance(x, MINDAgent)); av = KeyboardAgent()
+for f in ('id', 'type', 'clr', 'bbox', 'traj_info', 'traj_type', 'traj_cat', 'rec_step', 'max_step', 'lcl_smp', 'state', 'timestep', 'veh_param'): setattr(av, f, getattr(av_old, f))
+av.set_enable_timestep(0.5); sim.agents[sim.agents.index(av_old)] = av
+if a.chaos:
+    import mind_chaos; from chaos_scripts import Centreline, ChaosScripts
+    kinds = list(ChaosScripts.KINDS) if a.chaos == 'all' else a.chaos.split(',')
+    if a.no_log_agents: sim.agents = [x for x in sim.agents if not isinstance(x, NonReactiveAgent) or isinstance(x, CustomizedAgent)]
+    mind_chaos.COORD = mind_chaos.Coordinator(len(kinds), Centreline(np.asarray(av.traj_info[0], float)[:, :2]), av, ChaosScripts(Centreline(np.asarray(av.traj_info[0], float)[:, :2]), kinds), 0.5)
+    chaos = [mind_chaos.ScriptedAgent(i, k) for i, k in enumerate(kinds)]; sim.agents += chaos
+    for ag in chaos: ag.update_state(0.0)
+
+# ---- map primitives from their ArgoverseStaticMap
+sm = sim.smp.map_data
+drivable = [np.asarray(d.xyz)[:, :2] for d in sm.vector_drivable_areas.values()]
+bounds = []; centres = []
+for lid, seg in sm.vector_lane_segments.items():
+    bounds.append((np.asarray(seg.left_lane_boundary.xyz)[:, :2], 'DASH' in str(seg.left_mark_type) or 'NONE' in str(seg.left_mark_type)))
+    bounds.append((np.asarray(seg.right_lane_boundary.xyz)[:, :2], 'DASH' in str(seg.right_mark_type) or 'NONE' in str(seg.right_mark_type)))
+    centres.append(np.asarray(sm.get_lane_segment_centerline(lid))[:, :2])
+view = TopDown('MIND simulator keyboard drive', ppm=a.ppm); DT = sim.sim_step; n_steps = int(a.duration / DT)
+contacts = 0; in_contact = False; t_wall = time.time(); dist = 0.0; last = None
+def footprint(st, bbox):
+    c, s = math.cos(st[3]), math.sin(st[3]); hl, hw = bbox.l / 2, bbox.w / 2
+    return ShPoly((np.array([[hl, hw], [hl, -hw], [-hl, -hw], [-hl, hw]]) @ np.array([[c, s], [-s, c]]) + st[:2]).tolist())
+for step in range(n_steps):
+    if a.selftest: keys.throttle = 1.0 if step * DT < a.selftest * 0.7 else 0.0; keys.brake = 0.0 if step * DT < a.selftest * 0.7 else 1.0
+    else: keys.poll(DT)
+    if keys.quit or (a.selftest and step * DT >= a.selftest): break
+    # ---- their run_sim body (observations, triggers, stepping), with the AV planned by the keyboard
+    for ag in sim.agents:
+        if isinstance(ag, CustomizedAgent):
+            ag.check_enable(sim.sim_time); rec, pl = ag.check_trigger(sim.sim_time)
+            if rec: ag.step()
+            if pl and ag.is_enable: ag.plan()
+        elif isinstance(ag, NonReactiveAgent): ag.step()
+        ag.update_state(DT)
+    sim.sim_time += DT
+    if step % 2: continue        # render at 25 Hz
+    st = av.state; cx, cy, yaw, v = float(st[0]), float(st[1]), float(st[3]), float(st[2]); view.set_view(cx, cy, yaw, keys.zoom); view.screen.fill((238, 238, 234))
+    for p in drivable:
+        if np.min(np.hypot(p[:, 0] - cx, p[:, 1] - cy)) < 160: view.poly(p, (216, 216, 216))
+    for b, dashed in bounds:
+        if np.min(np.hypot(b[:, 0] - cx, b[:, 1] - cy)) < 120: view.line(b, (170, 170, 170), 1, dashed=dashed)
+    for c in centres:
+        if np.min(np.hypot(c[:, 0] - cx, c[:, 1] - cy)) < 120: view.line(c, (200, 200, 200), 1, dashed=True)
+    egop = footprint(st, av.bbox); hit = False
+    chaos_xy = np.array([ag.state[:2] for ag in sim.agents if str(ag.id).startswith('chaos')]).reshape(-1, 2)
+    for ag in sim.agents:
+        if ag is av or not ((isinstance(ag, NonReactiveAgent) and ag.is_valid()) or isinstance(ag, CustomizedAgent)): continue
+        s2 = ag.state; is_chaos = str(ag.id).startswith('chaos'); col = (255, 127, 14) if is_chaos else (31, 119, 180)
+        if not is_chaos and len(chaos_xy) and np.min(np.hypot(chaos_xy[:, 0] - s2[0], chaos_xy[:, 1] - s2[1])) < 9.0: continue   # replayed car sitting inside a scripted one: hidden (as in nuplan_chaos.py)
+        view.box(float(s2[0]), float(s2[1]), float(s2[3]), ag.bbox.l, ag.bbox.w, col)
+        if abs(s2[0] - cx) < 15 and abs(s2[1] - cy) < 15 and egop.intersects(footprint(s2, ag.bbox)): hit = True
+    if hit and not in_contact: contacts += 1
+    in_contact = hit
+    view.box(cx, cy, yaw, av.bbox.l, av.bbox.w, (220, 60, 60) if not hit else (255, 0, 0))
+    if last is not None: dist += math.hypot(cx - last[0], cy - last[1])
+    last = (cx, cy)
+    view.hud([f'MIND simulator keyboard drive  t = {sim.sim_time:5.1f} s   {v * 3.6:4.0f} km/h   acc {av.ctrl[0] if av.ctrl is not None else 0:+.1f}   contacts {contacts}' + ('   (replayed agents frozen after 11 s)' if sim.sim_time > 11 else ''),
+              'W/S throttle-brake  A/D steer  Space handbrake  +/- zoom  ESC quit   blue = replayed Argoverse agents   orange = scripted chaos cars'])
+    if a.snapshot and abs(sim.sim_time - a.selftest * 0.5) < DT: import pygame; pygame.image.save(view.screen, a.snapshot)
+    view.flip(25)
+print(f'=== drove {sim.sim_time:.1f} s, {dist:.0f} m, {contacts} contacts; wall {time.time() - t_wall:.1f} s = {sim.sim_time / max(1e-6, time.time() - t_wall):.2f}x real time', flush=True)

@@ -70,6 +70,10 @@ NATIVE RUNS (each method in its own simulator, untouched code and data)
   themselves; they do not brake for the ego, so contacts can be the script's doing as well as the planner's. Results are in
   COMMANDS.txt §18.
 
+Drive yourself: nuplan_drive.py (you are the planner inside nuPlan's simulation, DTPP optionally shown as an advisor) and
+  mind_drive.py (you are the AV inside MIND's simulator); drive_common.py holds the keyboard model and the pygame view.
+  Both are 2D top-down views of real logged traffic, not 3D worlds. Rates in COMMANDS.txt §18.
+
 BeTop  https://github.com/OpenDriveLab/BeTop   NeurIPS'24, Liu, Chen, Qiao, Lv, Li (OpenDriveLab / NTU)
   "Reasoning multi-agent behavioral topology" (braid theory over future trajectories; BeTopNet = prediction + planning)
   STATUS: NOT RUNNABLE HERE. The repository releases only the Waymo Open Motion Dataset PREDICTION pipeline; the nuPlan

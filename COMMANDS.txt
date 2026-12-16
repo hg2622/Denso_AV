@@ -630,6 +630,16 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
         tailgater at 1 m) produced contacts in every run; those were the scripts' doing, so the events were staggered and made avoidable.
         MIND demo_1 is unusable for chaos (its AV crawls at 0.8 m/s through a pedestrian crossing); demos 4 (straight, AV up to 10 m/s)
         and 3 (fast, a 54 deg turn) are the chaos runs -> mind_av2_demo_{4,3}_chaos.mp4.
+      DRIVE YOURSELF in the native simulators (keyboard; pygame top-down view, ego-up; W/S A/D, Space handbrake, +/- zoom, ESC):
+        nuPlan: ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --types high_magnitude_speed --duration 40 --agents idm --advisor dtpp [--chaos all] [--index N]
+          You are a nuPlan planner (KeyboardPlanner: 1.2 s bicycle roll-out of your inputs); nuPlan moves the ego (perfect tracking), runs the
+          replayed or IDM agents, traffic lights, the HD map. --advisor dtpp draws what DTPP would do (red) from the same inputs.
+          Rates: 10 Hz simulation + keyboard (nuPlan's 0.1 s step), real time without the advisor; with the advisor (0.3 s/plan, every 3rd
+          tick) ~0.6x real time, i.e. ~6 Hz wall clock (--advisor-every 5 for ~8 Hz). 930 high_magnitude_speed scenarios in the mini log.
+        MIND:   ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_drive.py --config configs/demo_4.json [--chaos all] [--duration 20]
+          You replace the MIND AV (KeyboardAgent: their CustomizedAgent with plan() = your acc/steer, their kinematic bicycle + limits).
+          Rates: 50 Hz physics + keyboard (their 0.02 s step), 25 Hz render, real time. No live MIND advisor (3-6 s per plan would freeze
+          the view); replayed agents freeze after the scenario's 11 s. --selftest N runs either script headless for N s (CI check).
     BeTop (NeurIPS'24 behavioural topology): NOT runnable - the repo releases only the WOMD prediction code, no weights (release 'womd'
       holds intention-cluster pkl files only), the nuPlan planning pipeline is not in the repo. Cloned for reference.
 
