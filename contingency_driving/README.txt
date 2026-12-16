@@ -64,6 +64,11 @@ NATIVE RUNS (each method in its own simulator, untouched code and data)
   replay the log (nonreactive) or follow IDM (reactive); nuPlan computes its closed-loop metrics. nuplan_render.py turns the
   simulation logs into mp4 (nuBoard is interactive only).
   Note: these two are NOT comparable with each other (different datasets, agents, metrics); each is comparable with its paper.
+  Chaos: chaos_scripts.py adds scripted cars around the ego in BOTH native simulators (nuplan_chaos.py observation for DTPP,
+  mind_chaos.py agents for MIND): a lead that brakes hard, a cut-in from the left lane, a tailgater, a swerver and an oncoming
+  drifter, all placed relative to the planner's ego each step. The scripts are open loop except for a 7 m spacing rule among
+  themselves; they do not brake for the ego, so contacts can be the script's doing as well as the planner's. Results are in
+  COMMANDS.txt §18.
 
 BeTop  https://github.com/OpenDriveLab/BeTop   NeurIPS'24, Liu, Chen, Qiao, Lv, Li (OpenDriveLab / NTU)
   "Reasoning multi-agent behavioral topology" (braid theory over future trajectories; BeTopNet = prediction + planning)

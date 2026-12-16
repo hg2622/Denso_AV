@@ -615,6 +615,21 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
         result (Dec 2026, 6 scenarios, reactive): nuPlan closed-loop score 0.91 (progress along expert route 0.71, collisions/drivable/
         TTC/speed-limit/comfort all 1.0); videos selected_runs/contingency/native/dtpp_nuplan_*.mp4, table dtpp_nuplan_closed_loop_reactive_metrics.txt.
         MIND demos 1-4 -> selected_runs/contingency/native/mind_av2_demo_{1..4}.mp4 (20 s each, their renderer).
+      TRAFFIC CHAOS in the native simulators (carla_adapters/chaos_scripts.py: scripted cars in a lane frame on the human ego's logged path,
+      reacting to where the planner's ego actually is; lead_brake, cut_in, tailgater, swerver, oncoming_drift; same scripts in both):
+        ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/run_dtpp_nuplan.py --chaos all --types high_magnitude_speed --scenarios_per_type 1
+            (--chaos lead_brake,cut_in to pick; --no_log_agents drops the replayed traffic; nuplan_chaos.py = the nuPlan observation that adds them)
+        ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_render.py --logs '.../DTPP_chaos/<time>/simulation/*/*/*/*/*.msgpack.xz' --out selected_runs/contingency/native --prefix dtpp_nuplan_chaos
+            (orange = scripted cars; a CONTACT banner + a per-video contact list on stdout; nuPlan metrics as usual)
+        ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_chaos.py --config configs/demo_1.json --chaos all
+            -> MIND/outputs/demo_1_chaos/*.mov (their renderer, scripted cars orange). Needs the __main__ guard: their renderer is a spawn pool
+            that re-imports the script (without the guard every worker re-ran the simulation and the GPU filled up).
+        results (Dec 2026): nuPlan + chaos, 2 scenarios: score 0.89, progress 0.64, no at-fault collision, no box contact; DTPP follows the
+        cut-in car at ~8 m, and when the lead stops and a queue forms it changes lane around it (videos dtpp_nuplan_chaos_*.mp4, table
+        dtpp_nuplan_chaos_metrics.txt). Earlier, harsher script versions (cut-in 8 m ahead braking 3 m/s below the ego, lead stop at 3 s,
+        tailgater at 1 m) produced contacts in every run; those were the scripts' doing, so the events were staggered and made avoidable.
+        MIND demo_1 is unusable for chaos (its AV crawls at 0.8 m/s through a pedestrian crossing); demos 4 (straight, AV up to 10 m/s)
+        and 3 (fast, a 54 deg turn) are the chaos runs -> mind_av2_demo_{4,3}_chaos.mp4.
     BeTop (NeurIPS'24 behavioural topology): NOT runnable - the repo releases only the WOMD prediction code, no weights (release 'womd'
       holds intention-cluster pkl files only), the nuPlan planning pipeline is not in the repo. Cloned for reference.
 
