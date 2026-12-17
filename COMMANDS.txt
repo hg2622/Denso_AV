@@ -639,6 +639,15 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
           matched the panel in the self-tests: keyboard crash run 0.00, DTPP run 1.00). ESC = brake + fast-forward so the official table prints.
           Rates: 10 Hz simulation + keyboard (nuPlan's 0.1 s step), real time with the keyboard; DTPP (0.3 s/plan) at the wheel or as
           advisor every 3rd tick -> ~0.6x real time (~6 Hz wall). 930 high_magnitude_speed scenarios in the mini log (--index).
+          HOP BETWEEN DTPP CARS: --npcs-dtpp 3 spawns 3 cars around the ego (ahead in lane, adjacent lane, behind), EACH with its own
+          DTPP planner instance and route (nuplan_multicar.py: the car builds a nuPlan PlannerInput from its own history and what it sees,
+          calls DTPP's unmodified Planner, follows the returned trajectory). Keys 1-3 hop the keyboard onto a car, 0 back to the nuPlan
+          ego; DTPP drives whichever cars you are not driving (the ego included). Every DTPP-driven car shows its candidate paths (grey
+          dashed), its scored tree (thin, dark->bright by score), its chosen branch (thick, car colour) and the predictions of its 10
+          neighbours conditioned on that branch (orange, display-smoothed). --npc-replan 2 staggers the cars' replanning (default 1).
+            ... nuplan_drive.py --split test --types high_magnitude_speed --agents replay --npcs-dtpp 3 --npc-replan 2
+          Speed: ~0.25 s per DTPP plan per car -> with 3 cars ~0.15-0.25x real time. Other traffic is log replay (IDM agents do not see
+          the extra cars); the official score still refers to the nuPlan ego (car 0).
           TURNS: the mini log (Las Vegas Strip) never turns > 15 deg. --split test uses 8 logs pulled out of the official test archive on HF
           (spiegelspike/nuplan-v1.1-sensorless, nuplan-v1.1_test.zip, members read by HTTP range requests; 1.3 GB in
           contingency_driving/nuplan/hf/nuplan_data/nuplan-v1.1/splits/test): Boston + Pittsburgh + Las Vegas, with starting_left_turn (55),

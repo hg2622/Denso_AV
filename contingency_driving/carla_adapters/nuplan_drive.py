@@ -45,6 +45,7 @@ from nuplan.planning.utils.multithreading.worker_parallel import SingleMachinePa
 from common_utils import get_scenario_map, get_filter_parameters, build_metrics_engine, build_metrics_aggregators  # DTPP's
 from drive_common import KeyState, TopDown, bicycle_step
 from live_metrics import NuPlanLive
+from nuplan_multicar import spawn_cars, MultiCarObservation, hook_tree_planner, viz_world, CAR_COL
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'dtpp']); ap.add_argument('--controller', default='', choices=['', 'perfect', 'lqr'], help='default: perfect for keyboard, lqr for dtpp (their test)')
@@ -54,10 +55,12 @@ ap.add_argument('--duration', type=float, default=30.0, help='seconds of log to 
 ap.add_argument('--agents', default='idm', choices=['replay', 'idm']); ap.add_argument('--chaos', default='', help='scripted chaos cars (all | comma list)'); ap.add_argument('--no_log_agents', action='store_true')
 ap.add_argument('--advisor', default='none', choices=['none', 'dtpp']); ap.add_argument('--advisor-every', type=int, default=3)
 ap.add_argument('--fps', type=float, default=10.0); ap.add_argument('--ppm', type=float, default=7.0)
+ap.add_argument('--npcs-dtpp', type=int, default=0, help='spawn N extra cars around the ego, each driven by its own DTPP; keys 0-N hop the keyboard onto a car, DTPP drives the rest and their trees are drawn')
+ap.add_argument('--npc-replan', type=int, default=1, help='each DTPP car replans every K ticks (staggered)'); ap.add_argument('--selftest-select', type=int, default=0)
 ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds, then brake and fast-forward (no window)'); ap.add_argument('--snapshot', default='')
 a = ap.parse_args()
 if a.selftest: os.environ['SDL_VIDEODRIVER'] = 'dummy'
-DT = 0.1; VP = get_pacifica_parameters(); controller = a.controller or ('lqr' if a.driver == 'dtpp' else 'perfect')
+DT = 0.1; VP = get_pacifica_parameters(); controller = a.controller or ('lqr' if (a.driver == 'dtpp' or a.npcs_dtpp) else 'perfect')
 
 # ---- scenario (duration overridden)
 smap = get_scenario_map()
@@ -97,14 +100,17 @@ class KeyboardPlanner(AbstractPlanner):
 class LivePlanner(AbstractPlanner):
     """Wraps the real planner (keyboard or DTPP): on every nuPlan planning call it polls the keys, renders the view and updates
     the live metrics, so nuPlan's own SimulationRunner (with its metric callbacks) drives the loop."""
-    def __init__(self, inner, advisor, keys, view, live):
+    def __init__(self, inner, advisor, keys, view, live, cars=None, sel=None, ego_dtpp=None):
         self.inner, self.advisor, self.keys, self.view, self.live = inner, advisor, keys, view, live; self.step = 0; self.adv_pts = None; self.adv_lat = []; self.lat = []
         self.finishing = False; self.cache = {}; self.t_wall = time.time(); self.dist = 0.0; self.last = None
+        self.cars = cars or []; self.sel = sel if sel is not None else [0]; self.ego_dtpp = ego_dtpp; self.ego_rec = {}
     def name(self): return 'live_' + self.inner.name()
     def observation_type(self): return DetectionsTracks
     def initialize(self, initialization):
         self.inner.initialize(initialization)
         if self.advisor is not None: self.advisor.initialize(initialization)
+        if self.ego_dtpp is not None and self.ego_dtpp not in (self.inner, self.advisor): self.ego_dtpp.initialize(initialization)
+        if self.ego_dtpp is not None: hook_tree_planner(self.ego_dtpp, self.ego_rec)   # after initialize(): that is where DTPP builds its TreePlanner
     def map_cells(self, cx, cy):
         key = (round(cx / 40), round(cy / 40))
         if key not in self.cache:
@@ -120,8 +126,12 @@ class LivePlanner(AbstractPlanner):
         elif not self.finishing: k.poll(DT)
         if k.quit and not self.finishing: self.finishing = True; print('ESC: braking and fast-forwarding to the end for the official metrics', flush=True)
         if self.finishing: k.throttle, k.brake, k.steer = 0.0, 1.0, 0.0
+        if k.select is not None and k.select <= len(self.cars): self.sel[0] = k.select
+        k.select = None
+        if a.selftest and a.selftest_select and self.step * DT > 1.0: self.sel[0] = a.selftest_select
+        ego_planner = self.inner if (self.sel[0] == 0 or self.ego_dtpp is None) else self.ego_dtpp   # ego on keys only when car 0 is selected
         t0 = time.time()
-        with contextlib.redirect_stdout(io.StringIO()): traj = self.inner.compute_trajectory(pin)
+        with contextlib.redirect_stdout(io.StringIO()): traj = ego_planner.compute_trajectory(pin)
         self.lat.append(time.time() - t0)
         if self.advisor is not None and self.step % a.advisor_every == 0 and not self.finishing:
             t0 = time.time()
@@ -142,8 +152,10 @@ class LivePlanner(AbstractPlanner):
         if self.last is not None: self.dist += math.hypot(cx - self.last[0], cy - self.last[1])
         self.last = (cx, cy); self.step += 1
         if self.finishing: return traj
-        # ---- render
-        view = self.view; view.set_view(cx, cy, yaw, k.zoom); view.screen.fill((238, 238, 234)); lanes, bases, cws = self.map_cells(cx, cy)
+        # ---- render (camera on the selected car)
+        fx, fy, fyaw = (cx, cy, yaw)
+        if self.sel[0] > 0 and self.sel[0] <= len(self.cars): cs = self.cars[self.sel[0] - 1].state; fx, fy, fyaw = cs.center.x, cs.center.y, cs.center.heading
+        view = self.view; view.set_view(fx, fy, fyaw, k.zoom); view.screen.fill((238, 238, 234)); lanes, bases, cws = self.map_cells(fx, fy)
         for p in lanes: view.poly(p, (216, 216, 216)); view.poly(p, (195, 195, 195), 1)
         for b in bases: view.line(b, (180, 180, 180), 1, dashed=True)
         for p in cws: view.poly(p, (235, 222, 180))
@@ -155,11 +167,27 @@ class LivePlanner(AbstractPlanner):
             col = (255, 127, 14) if str(o.track_token).startswith('chaos') else ((31, 119, 180) if o.tracked_object_type.name == 'VEHICLE' else (148, 103, 189))
             view.box(o.center.x, o.center.y, o.center.heading, o.box.length, o.box.width, col)
         if self.adv_pts is not None: view.line(self.adv_pts, (214, 39, 40), 3)
-        own = np.array([[s.center.x, s.center.y] for s in traj.get_sampled_trajectory()]); view.line(own, (40, 40, 40) if a.driver == 'keyboard' else (214, 39, 40), 2 if a.driver == 'keyboard' else 3)
-        view.box(cx, cy, yaw, VP.length, VP.width, (220, 60, 60))
-        who = 'YOU drive' if a.driver == 'keyboard' else 'DTPP drives'
+        # DTPP internals: every DTPP-driven car (and the ego when DTPP drives/advises it)
+        def draw_tree(vz, col):
+            if vz is None: return
+            for p in vz['paths']: view.line(p, (120, 120, 120), 1, dashed=True)
+            sc = vz['scores']; lo, hi = float(sc.min()), float(sc.max())
+            for l, s_ in zip(vz['leaves'], sc):
+                u = (s_ - lo) / max(1e-6, hi - lo); view.line(l, (int(80 + 150 * u), int(40 + 170 * u), int(140 * (1 - u))), 1)
+            for p in vz['preds']: view.line(p, (255, 140, 0), 2)
+            if vz['best'] is not None: view.line(vz['best'], col, 3)
+        if self.ego_rec and (self.sel[0] != 0 or self.advisor is not None or a.driver == 'dtpp'): draw_tree(viz_world(self.ego_rec), (214, 39, 40))
+        for c in self.cars:
+            if c.idx != self.sel[0]: draw_tree(viz_world(c.rec), CAR_COL[c.idx % len(CAR_COL)])
+            st = c.state; view.box(st.center.x, st.center.y, st.center.heading, VP.length, VP.width, CAR_COL[c.idx % len(CAR_COL)])
+            px = view.to_px(np.array([[st.center.x, st.center.y]]))[0]; view.screen.blit(view.font.render(str(c.idx), True, (255, 255, 255)), (px[0] - 5, px[1] - 9))
+        ego_on_keys = self.sel[0] == 0 and a.driver == 'keyboard'
+        own = np.array([[s.center.x, s.center.y] for s in traj.get_sampled_trajectory()]); view.line(own, (40, 40, 40) if ego_on_keys else (214, 39, 40), 2 if ego_on_keys else 3)
+        view.box(cx, cy, yaw, VP.length, VP.width, (220, 60, 60)); px = view.to_px(np.array([[cx, cy]]))[0]; view.screen.blit(view.font.render('0', True, (255, 255, 255)), (px[0] - 5, px[1] - 9))
+        who = ('YOU drive car 0 (nuPlan ego)' if ego_on_keys else ('YOU drive car %d, DTPP drives the rest' % self.sel[0] if self.sel[0] else 'DTPP drives'))
+        if self.cars: who += '   car plans ' + ' '.join(f'{c.idx}:{np.mean(c.lat[-3:]):.2f}s' for c in self.cars if c.lat)
         view.hud([f'nuPlan  {who}  t = {self.step * DT:5.1f} s   {v * 3.6:4.0f} km/h   agents: {"replay + chaos" if a.chaos else a.agents}   plan {np.mean(self.lat[-10:]):.2f} s' + (f'   advisor {np.mean(self.adv_lat[-5:]):.2f} s' if self.adv_lat else ''),
-                  'W/S A/D Space  +/- zoom  ESC ends (official nuPlan metrics printed)   black = your 1.2 s roll-out   red = DTPP trajectory   green = human driver   lane colours = traffic lights'])
+                  'W/S A/D Space  +/- zoom  0-9 hop onto a car  ESC ends (official metrics)   black = your roll-out   coloured thick = each car\'s chosen DTPP branch   thin = its scored tree   orange = its predictions   green = human driver'])
         view.panel(self.live.rows())
         if a.snapshot and abs(self.step * DT - a.selftest * 0.5) < DT / 2: import pygame; pygame.image.save(view.screen, a.snapshot)
         view.flip(a.fps)
@@ -169,14 +197,19 @@ class LivePlanner(AbstractPlanner):
 keys = KeyState(); m = scenario.map_api; expert = np.array([[s.center.x, s.center.y] for s in scenario.get_expert_ego_trajectory()])
 TL_COL = {'RED': (214, 39, 40), 'GREEN': (44, 160, 44), 'YELLOW': (255, 127, 14)}
 dtpp_planner = None
-if a.driver == 'dtpp' or a.advisor == 'dtpp':
+if a.driver == 'dtpp' or a.advisor == 'dtpp' or a.npcs_dtpp:
     import torch; torch.set_grad_enabled(False); from planner import Planner
     dtpp_planner = Planner(model_path='base_model.pth', device='cuda')
 inner = KeyboardPlanner(keys) if a.driver == 'keyboard' else dtpp_planner
 advisor = dtpp_planner if (a.driver == 'keyboard' and a.advisor == 'dtpp') else None
 view = TopDown('nuPlan ' + ('keyboard drive' if a.driver == 'keyboard' else 'DTPP drives') + '  + live score', ppm=a.ppm)
-live = NuPlanLive(expert, DT); planner = LivePlanner(inner, advisor, keys, view, live)
-if a.chaos:
+live = NuPlanLive(expert, DT); sel = [0]
+cars = spawn_cars(m, scenario.initial_ego_state, a.npcs_dtpp, 'base_model.pth', scenario.get_time_point(0).time_us) if a.npcs_dtpp else []
+if cars: print(f'{len(cars)} DTPP cars spawned; keys 1-{len(cars)} hop onto them, 0 back to the ego', flush=True)
+planner = LivePlanner(inner, advisor, keys, view, live, cars=cars, sel=sel, ego_dtpp=dtpp_planner)
+if cars:
+    obs = MultiCarObservation(scenario, cars, keys, sel, replan_every=a.npc_replan, keep_log_agents=not a.no_log_agents)
+elif a.chaos:
     from nuplan_chaos import ChaosObservation; from chaos_scripts import ChaosScripts
     obs = ChaosObservation(scenario, list(ChaosScripts.KINDS) if a.chaos == 'all' else a.chaos.split(','), keep_log_agents=not a.no_log_agents)
 elif a.agents == 'idm':

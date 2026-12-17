@@ -11,13 +11,14 @@ import pygame
 class KeyState:
     """Smooth pedal/steer values from held keys: steer ramps up while held and recentres when released."""
     def __init__(self, steer_rate=1.6, steer_max=1.0):
-        self.throttle = 0.0; self.brake = 0.0; self.steer = 0.0; self.handbrake = False; self.quit = False; self.zoom = 0; self.steer_rate = steer_rate; self.steer_max = steer_max
+        self.throttle = 0.0; self.brake = 0.0; self.steer = 0.0; self.handbrake = False; self.quit = False; self.zoom = 0; self.steer_rate = steer_rate; self.steer_max = steer_max; self.select = None
 
     def poll(self, dt):
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE): self.quit = True
             if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS): self.zoom += 1
             if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_MINUS, pygame.K_KP_MINUS): self.zoom -= 1
+            if ev.type == pygame.KEYDOWN and pygame.K_0 <= ev.key <= pygame.K_9: self.select = ev.key - pygame.K_0   # hop onto car N (0 = the nuPlan ego)
         k = pygame.key.get_pressed()
         self.throttle = 1.0 if (k[pygame.K_w] or k[pygame.K_UP]) else 0.0
         self.brake = 1.0 if (k[pygame.K_s] or k[pygame.K_DOWN]) else 0.0
