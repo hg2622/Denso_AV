@@ -74,6 +74,12 @@ class TopDown:
         if not dashed: pygame.draw.lines(surf, col, False, px.tolist(), width); return
         for i in range(0, len(px) - 1, 2): pygame.draw.line(surf, col, px[i].tolist(), px[i + 1].tolist(), width)
 
+    def dots(self, pts, color, every=10, r=2, end_r=5, alpha=None):
+        """Time ticks along a trajectory (every `every` samples) and a bigger dot at its end point."""
+        px = self.to_px(pts); surf = self.screen if alpha is None else self._ov(); col = color if alpha is None else (*color[:3], int(max(0, min(255, alpha))))
+        for i in range(every, len(px) - 1, every): pygame.draw.circle(surf, col, (int(px[i, 0]), int(px[i, 1])), r)
+        if len(px): pygame.draw.circle(surf, col, (int(px[-1, 0]), int(px[-1, 1])), end_r); pygame.draw.circle(surf, (0, 0, 0, 255) if alpha is not None else (0, 0, 0), (int(px[-1, 0]), int(px[-1, 1])), end_r, 1)
+
     def box(self, x, y, yaw, length, width, color, outline=(20, 20, 20)):
         c, s = math.cos(yaw), math.sin(yaw); hl, hw = length / 2, width / 2
         pts = np.array([[hl, hw], [hl, -hw], [-hl, -hw], [-hl, hw]]) @ np.array([[c, s], [-s, c]]) + [x, y]

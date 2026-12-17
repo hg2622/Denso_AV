@@ -30,7 +30,7 @@ from shapely.geometry import Point as ShPoint
 from shapely.ops import unary_union
 
 ap = argparse.ArgumentParser(); ap.add_argument('--config', required=True); ap.add_argument('--duration', type=float, default=20.0)
-ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'mind']); ap.add_argument('--traffic', type=int, default=0, help='straight-road mode: MIND drives the AV, N simple cars around it, you hold one (E hops), no replayed agents'); ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
+ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'mind']); ap.add_argument('--parallel', type=int, default=0, help='solve MIND\'s scenario trees in N worker processes (same algorithm, same trees; ~3x faster)'); ap.add_argument('--verify-parallel', action='store_true'); ap.add_argument('--traffic', type=int, default=0, help='straight-road mode: MIND drives the AV, N simple cars around it, you hold one (E hops), no replayed agents'); ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
 ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds and exit'); ap.add_argument('--snapshot', default='')
 a = ap.parse_args()
 if a.traffic: a.driver = 'mind'; a.no_log_agents = True
@@ -57,6 +57,8 @@ if a.driver == 'keyboard':
     for f in ('id', 'type', 'clr', 'bbox', 'traj_info', 'traj_type', 'traj_cat', 'rec_step', 'max_step', 'lcl_smp', 'state', 'timestep', 'veh_param'): setattr(av, f, getattr(av_old, f))
     av.set_enable_timestep(0.5); sim.agents[sim.agents.index(av_old)] = av
 else: av = av_old      # MIND drives (their agent, enable time from the config)
+if a.driver == 'mind' and a.parallel:
+    import mind_parallel; mind_parallel.install(av.planner, MIND, a.parallel); print(f'MIND trajectory trees on {a.parallel} worker processes', flush=True)
 if a.chaos:
     import mind_chaos; from chaos_scripts import Centreline, ChaosScripts
     kinds = list(ChaosScripts.KINDS) if a.chaos == 'all' else a.chaos.split(',')
@@ -119,6 +121,9 @@ for step in range(n_steps):
                 ag.update_observation(obs)
                 if ag.is_enable:
                     t0 = time.time()
+                    if a.verify_parallel and a.parallel and not getattr(ag, '_verified', False) and ag.is_enable:
+                        ag.planner.update_state_ctrl(ag.lcl_smp.ego_agent.state, ag.ctrl); d_ctrl, d_tree, ts_, tp_ = mind_parallel.verify(ag.planner, ag.lcl_smp); ag._verified = True
+                        print(f'parallel check: max |ctrl diff| {d_ctrl:.2e}, max |tree state diff| {d_tree:.2e}; serial {ts_:.1f} s vs parallel {tp_:.1f} s', flush=True)
                     try: ok, res = ag.plan()
                     except AssertionError: ok, res = False, None
                     if a.driver == 'mind': plan_lat.append(time.time() - t0)
@@ -164,12 +169,12 @@ for step in range(n_steps):
                         if node.parent_key is None: break
                         node = tree.get_node(node.parent_key)
                     for tr in full.values():
-                        if len(tr) > 1: view.line(tr, (255, 150, 30), 3 if pr > 0.5 else 2, alpha=40 + 215 * pr)
+                        if len(tr) > 1: view.line(tr, (255, 150, 30), 3 if pr > 0.5 else 2, alpha=40 + 215 * pr); view.dots(tr, (255, 150, 30), every=10, alpha=40 + 215 * pr)   # 1 s ticks, 6 s end point
             for tree in last_tree[1]:
                 leaves = list(tree.leaves)
                 for li, leaf_key in enumerate(leaves):
                     pr = probs[li] if li < len(probs) and len(probs) == len(leaves) else 1.0 / max(1, len(leaves))
-                    view.line(np.array([n.data[0][:2] for n in tree.retrieve_nodes_to_root(leaf_key)])[::-1], (90, 170, 255), 4 if pr > 0.5 else 2, alpha=60 + 195 * pr)
+                    tl_ = np.array([n.data[0][:2] for n in tree.retrieve_nodes_to_root(leaf_key)])[::-1]; view.line(tl_, (90, 170, 255), 4 if pr > 0.5 else 2, alpha=60 + 195 * pr); view.dots(tl_, (90, 170, 255), every=5, alpha=60 + 195 * pr)
         except Exception as e: pass
     view.box(cx, cy, yaw, av.bbox.l, av.bbox.w, (220, 60, 60) if not hit else (255, 0, 0))
     if last is not None: dist += math.hypot(cx - last[0], cy - last[1])
@@ -177,7 +182,7 @@ for step in range(n_steps):
     who = 'YOU drive' if a.driver == 'keyboard' else 'MIND drives'
     if tm is not None: who = f'MIND drives AV (red)   YOU drive car {sel[0]} (black), E = next   others: simple traffic'
     view.hud([f'MIND simulator  {who}  t = {sim.sim_time:5.1f} s   {v * 3.6:4.0f} km/h   acc {float(av.ctrl[0]) if av.ctrl is not None else 0:+.1f}   contacts {contacts}' + (f'   MIND {np.mean(plan_lat[-5:]):.1f} s/plan' if plan_lat else '') + ('   (replayed agents frozen after 11 s)' if sim.sim_time > 11 else ''),
-              'W/S A/D Space  +/- zoom  E hops  ESC quit   blue = MIND ego trajectory tree (opacity = branch probability)   orange lines = other cars as predicted per branch (fainter = less likely)   blue boxes = replayed agents'])
+              'W/S A/D Space  +/- zoom  E hops  ESC quit   blue = MIND ego trajectory tree (opacity = branch probability)   orange = other cars as predicted per branch, dots = 1 s ticks, big dot = 6 s end (fainter = less likely)   blue boxes = replayed agents'])
     view.end_overlay(); view.panel(live.rows(), w=400)
     if a.snapshot and abs(sim.sim_time - a.selftest * 0.5) < DT: import pygame; pygame.image.save(view.screen, a.snapshot)
     view.flip(25)

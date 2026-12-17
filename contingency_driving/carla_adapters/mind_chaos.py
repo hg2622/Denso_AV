@@ -49,6 +49,7 @@ def main():
     global COORD
     ap = argparse.ArgumentParser(); ap.add_argument('--config', required=True); ap.add_argument('--chaos', default='all'); ap.add_argument('--no_log_agents', action='store_true')
     a = ap.parse_args(); kinds = list(ChaosScripts.KINDS) if a.chaos == 'all' else a.chaos.split(',')
+    if os.environ.get('MIND_PARALLEL'): import mind_parallel; mind_parallel.patch_mindagent(int(os.environ['MIND_PARALLEL']), MIND)
     sim = Simulator(a.config); sim.sim_name += '_chaos'; sim.output_dir = sim.output_dir.rstrip('/') + '_chaos/'
     sim.init_sim()
     av = next(x for x in sim.agents if isinstance(x, MINDAgent)); t_enable = float(av.enable_timestep)

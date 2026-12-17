@@ -646,7 +646,11 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
               DTPP's tree, chosen branch and predictions are drawn for the ego; the live panel + official score are the ego's.
               Speed: ~0.5x real time with --ego-replan 2 (DTPP every 2nd tick, its 8 s plan kept in between), ~0.35x with 1.
             MIND:        ... mind_drive.py --config configs/demo_4.json --traffic 3 [--duration 20]
-              MIND drives the AV (its trees drawn), ~0.2x real time (3-6 s per plan). Lanes = the AV's logged path +-3.5 m where drivable.
+              MIND drives the AV (its trees drawn). Lanes = the AV's logged path +-3.5 m where drivable.
+              --parallel 4: MIND's 3-4 scenario trees are solved in 4 worker processes (mind_parallel.py; their commented-out joblib idea).
+              Verified identical (max |ctrl diff| 0, max |tree diff| 0, --verify-parallel prints it); 6.2 -> ~2.5 s per plan, i.e. ~0.04x ->
+              ~0.1x real time; the rest is one tree's single-threaded Python iLQR line search (92 %% of a plan; the GPU network is 0.5 s).
+              MIND_PARALLEL=4 env var does the same for run_mind_native.py and mind_chaos.py.
           HOP BETWEEN DTPP CARS (heavier variant): --npcs-dtpp 3 spawns 3 cars around the ego (ahead in lane, adjacent lane, behind), EACH with its own
           DTPP planner instance and route (nuplan_multicar.py: the car builds a nuPlan PlannerInput from its own history and what it sees,
           calls DTPP's unmodified Planner, follows the returned trajectory). Keys 1-3 hop the keyboard onto a car, 0 back to the nuPlan

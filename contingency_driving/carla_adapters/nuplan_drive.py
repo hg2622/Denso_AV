@@ -191,8 +191,10 @@ class LivePlanner(AbstractPlanner):
             for i, (l, s_) in enumerate(zip(vz['leaves'], sc)):
                 u = (s_ - lo) / max(1e-6, hi - lo); view.line(l, (120, 230, 255), 2 if u > 0.8 else 1, alpha=25 + 200 * u ** 2)
             for r, lines in vz['preds']:
-                for p in lines: view.line(p, (255, 150, 30), 3 if r == 0 else 2, alpha=255 if r == 0 else max(40, 130 - 35 * r))
-            if vz['best'] is not None: view.line(vz['best'], col, 4)
+                for p in lines:
+                    al = 255 if r == 0 else max(40, 130 - 35 * r); view.line(p, (255, 150, 30), 3 if r == 0 else 2, alpha=al)
+                    if r == 0: view.dots(p, (255, 150, 30), every=10, alpha=255)      # 1 s ticks + the 8 s end point
+            if vz['best'] is not None: view.line(vz['best'], col, 4); view.dots(vz['best'], col, every=10)
         if self.ego_rec and (self.tm is not None or self.sel[0] != 0 or self.advisor is not None or a.driver == 'dtpp'): draw_tree(viz_world(self.ego_rec), (214, 39, 40))
         if self.tm is not None:
             for tc in self.tm.cars:
@@ -213,7 +215,7 @@ class LivePlanner(AbstractPlanner):
         if self.tm is not None: who = f'DTPP drives EGO (red)   YOU drive car {self.sel[0]} (black), E = next car   others: simple traffic'
         if self.cars: who += '   car plans ' + ' '.join(f'{c.idx}:{np.mean(c.lat[-3:]):.2f}s' for c in self.cars if c.lat)
         view.hud([f'nuPlan  {who}  t = {self.step * DT:5.1f} s   {v * 3.6:4.0f} km/h   agents: {"replay + chaos" if a.chaos else a.agents}   plan {np.mean(self.lat[-10:]):.2f} s' + (f'   advisor {np.mean(self.adv_lat[-5:]):.2f} s' if self.adv_lat else ''),
-                  'W/S A/D Space  +/- zoom  E/0-9 hop  ESC ends   black = your roll-out   thick red = DTPP executes   thin cyan = DTPP tree (opacity = score)   orange = others as predicted given that branch (fainter = given next-best branches)   green = human'])
+                  'W/S A/D Space  +/- zoom  E/0-9 hop  ESC ends   black = your roll-out   thick red = DTPP executes   thin cyan = DTPP tree (opacity = score)   orange = others as predicted given that branch, dots = 1 s ticks, big dot = 8 s end (fainter = given next-best branches)   green = human'])
         view.end_overlay(); view.panel(self.live.rows())
         if a.snapshot and abs(self.step * DT - a.selftest * 0.5) < DT / 2: import pygame; pygame.image.save(view.screen, a.snapshot)
         view.flip(a.fps)
