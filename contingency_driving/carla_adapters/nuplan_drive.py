@@ -107,7 +107,7 @@ class LivePlanner(AbstractPlanner):
     def __init__(self, inner, advisor, keys, view, live, cars=None, sel=None, ego_dtpp=None):
         self.inner, self.advisor, self.keys, self.view, self.live = inner, advisor, keys, view, live; self.step = 0; self.adv_pts = None; self.adv_lat = []; self.lat = []
         self.finishing = False; self.cache = {}; self.t_wall = time.time(); self.dist = 0.0; self.last = None
-        self.cars = cars or []; self.sel = sel if sel is not None else [0]; self.ego_dtpp = ego_dtpp; self.ego_rec = {}; self.tm = None
+        self.cars = cars or []; self.sel = sel if sel is not None else [0]; self.ego_dtpp = ego_dtpp; self.ego_rec = {}; self.tm = None; self.metric_lat = []
     def name(self): return 'live_' + self.inner.name()
     def observation_type(self): return DetectionsTracks
     def initialize(self, initialization):
@@ -159,7 +159,7 @@ class LivePlanner(AbstractPlanner):
         if best is not None: lane_h, lim = best[1], best[2]
         others = [dict(x=o.center.x, y=o.center.y, yaw=o.center.heading, v=float(np.hypot(o.velocity.x, o.velocity.y)) if hasattr(o, 'velocity') else 0.0, length=o.box.length, width=o.box.width, token=str(o.track_token))
                   for o in det.tracked_objects if o.tracked_object_type.name == 'VEHICLE']
-        self.live.step(dict(x=cx, y=cy, yaw=yaw, v=v, length=VP.length, width=VP.width), others, lambda x, y: m.is_in_layer(Point2D(x, y), SemanticMapLayer.DRIVABLE_AREA), lim, lane_h)
+        tm0 = time.time(); self.live.step(dict(x=cx, y=cy, yaw=yaw, v=v, length=VP.length, width=VP.width), others, lambda x, y: m.is_in_layer(Point2D(x, y), SemanticMapLayer.DRIVABLE_AREA), lim, lane_h); self.metric_lat.append(time.time() - tm0)
         if self.last is not None: self.dist += math.hypot(cx - self.last[0], cy - self.last[1])
         self.last = (cx, cy); self.step += 1
         if self.finishing: return traj
@@ -167,10 +167,11 @@ class LivePlanner(AbstractPlanner):
         fx, fy, fyaw = (cx, cy, yaw)
         if self.tm is not None: kc = self.tm.cars[self.sel[0]]; fx, fy, fyaw = kc.x, kc.y, kc.yaw
         elif self.sel[0] > 0 and self.sel[0] <= len(self.cars): cs = self.cars[self.sel[0] - 1].state; fx, fy, fyaw = cs.center.x, cs.center.y, cs.center.heading
-        view = self.view; view.set_view(fx, fy, fyaw, k.zoom); view.screen.fill((238, 238, 234)); lanes, bases, cws = self.map_cells(fx, fy)
-        for p in lanes: view.poly(p, (216, 216, 216)); view.poly(p, (195, 195, 195), 1)
-        for b in bases: view.line(b, (180, 180, 180), 1, dashed=True)
-        for p in cws: view.poly(p, (235, 222, 180))
+        view = self.view; view.set_view(fx, fy, fyaw, k.zoom); view.screen.fill(view.BG); lanes, bases, cws = self.map_cells(fx, fy)
+        for p in lanes: view.poly(p, view.ROAD)
+        for p in lanes: view.poly(p, view.ROAD_EDGE, 1)
+        for b in bases: view.line(b, view.LANE_MARK, 1, dashed=True)
+        for p in cws: view.poly(p, view.CROSSWALK)
         j = int(np.argmin(np.linalg.norm(expert - [cx, cy], axis=1))); view.line(expert[j:], (44, 160, 44), 2)
         for tl in pin.traffic_light_data:
             try: lc = m.get_map_object(str(tl.lane_connector_id), SemanticMapLayer.LANE_CONNECTOR); view.line(np.array([[p.x, p.y] for p in lc.baseline_path.discrete_path]), TL_COL.get(tl.status.name, (150, 150, 150)), 3)
@@ -181,13 +182,17 @@ class LivePlanner(AbstractPlanner):
         if self.adv_pts is not None: view.line(self.adv_pts, (214, 39, 40), 3)
         # DTPP internals: every DTPP-driven car (and the ego when DTPP drives/advises it)
         def draw_tree(vz, col):
+            """DTPP: grey dashed = candidate lane paths; thin cyan = the scored tree, opacity by learned score (faint = unlikely to be
+            picked); thick = executed branch; orange = predicted futures of the other cars GIVEN the executed branch (solid) and given
+            the next-best branches (fainter) = the contingencies DTPP evaluated."""
             if vz is None: return
-            for p in vz['paths']: view.line(p, (120, 120, 120), 1, dashed=True)
+            for p in vz['paths']: view.line(p, (160, 160, 160), 1, dashed=True, alpha=120)
             sc = vz['scores']; lo, hi = float(sc.min()), float(sc.max())
-            for l, s_ in zip(vz['leaves'], sc):
-                u = (s_ - lo) / max(1e-6, hi - lo); view.line(l, (int(80 + 150 * u), int(40 + 170 * u), int(140 * (1 - u))), 1)
-            for p in vz['preds']: view.line(p, (255, 140, 0), 2)
-            if vz['best'] is not None: view.line(vz['best'], col, 3)
+            for i, (l, s_) in enumerate(zip(vz['leaves'], sc)):
+                u = (s_ - lo) / max(1e-6, hi - lo); view.line(l, (120, 230, 255), 2 if u > 0.8 else 1, alpha=25 + 200 * u ** 2)
+            for r, lines in vz['preds']:
+                for p in lines: view.line(p, (255, 150, 30), 3 if r == 0 else 2, alpha=255 if r == 0 else max(40, 130 - 35 * r))
+            if vz['best'] is not None: view.line(vz['best'], col, 4)
         if self.ego_rec and (self.tm is not None or self.sel[0] != 0 or self.advisor is not None or a.driver == 'dtpp'): draw_tree(viz_world(self.ego_rec), (214, 39, 40))
         if self.tm is not None:
             for tc in self.tm.cars:
@@ -208,8 +213,8 @@ class LivePlanner(AbstractPlanner):
         if self.tm is not None: who = f'DTPP drives EGO (red)   YOU drive car {self.sel[0]} (black), E = next car   others: simple traffic'
         if self.cars: who += '   car plans ' + ' '.join(f'{c.idx}:{np.mean(c.lat[-3:]):.2f}s' for c in self.cars if c.lat)
         view.hud([f'nuPlan  {who}  t = {self.step * DT:5.1f} s   {v * 3.6:4.0f} km/h   agents: {"replay + chaos" if a.chaos else a.agents}   plan {np.mean(self.lat[-10:]):.2f} s' + (f'   advisor {np.mean(self.adv_lat[-5:]):.2f} s' if self.adv_lat else ''),
-                  'W/S A/D Space  +/- zoom  0-9 hop onto a car  ESC ends (official metrics)   black = your roll-out   coloured thick = each car\'s chosen DTPP branch   thin = its scored tree   orange = its predictions   green = human driver'])
-        view.panel(self.live.rows())
+                  'W/S A/D Space  +/- zoom  E/0-9 hop  ESC ends   black = your roll-out   thick red = DTPP executes   thin cyan = DTPP tree (opacity = score)   orange = others as predicted given that branch (fainter = given next-best branches)   green = human'])
+        view.end_overlay(); view.panel(self.live.rows())
         if a.snapshot and abs(self.step * DT - a.selftest * 0.5) < DT / 2: import pygame; pygame.image.save(view.screen, a.snapshot)
         view.flip(a.fps)
         return traj
@@ -256,7 +261,7 @@ report = SimulationRunner(sim, planner).run()
 main_cb.on_run_simulation_end()
 import pygame; pygame.quit()
 s = live.scores()
-print(f'=== {a.driver} drove {planner.step * DT:.1f} s, {planner.dist:.0f} m; wall {time.time() - planner.t_wall:.1f} s' + (f'; DTPP mean {np.mean(planner.lat):.2f} s/plan' if a.driver == 'dtpp' else ''), flush=True)
+print(f'=== {a.driver} drove {planner.step * DT:.1f} s, {planner.dist:.0f} m; wall {time.time() - planner.t_wall:.1f} s' + (f'; DTPP mean {np.mean(planner.lat):.2f} s/plan' if a.driver == 'dtpp' else '') + f'; live metrics {1000 * np.mean(planner.metric_lat):.1f} ms/step', flush=True)
 print(f'live panel at the end: score {s["score"]:.2f} | collision {s["collision"]:.1f} drivable {s["drivable"]:.0f} direction {s["direction"]:.1f} progress {s["progress"]:.2f} ttc {s["ttc"]:.0f} speed {s["speed"]:.2f} comfort {s["comfort"]:.0f}', flush=True)
 try:
     import pandas as pd

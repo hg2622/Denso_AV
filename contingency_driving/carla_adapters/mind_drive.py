@@ -130,13 +130,13 @@ for step in range(n_steps):
     st = av.state; cx, cy, yaw, v = float(st[0]), float(st[1]), float(st[3]), float(st[2])
     if tm is not None: kc = tm.cars[sel[0]]; view.set_view(kc.x, kc.y, kc.yaw, keys.zoom)
     else: view.set_view(cx, cy, yaw, keys.zoom)
-    view.screen.fill((238, 238, 234))
+    view.screen.fill(view.BG)
     for p in drivable:
-        if np.min(np.hypot(p[:, 0] - cx, p[:, 1] - cy)) < 160: view.poly(p, (216, 216, 216))
+        if np.min(np.hypot(p[:, 0] - cx, p[:, 1] - cy)) < 160: view.poly(p, view.ROAD)
     for b, dashed in bounds:
-        if np.min(np.hypot(b[:, 0] - cx, b[:, 1] - cy)) < 120: view.line(b, (170, 170, 170), 1, dashed=dashed)
+        if np.min(np.hypot(b[:, 0] - cx, b[:, 1] - cy)) < 120: view.line(b, view.LANE_MARK, 1, dashed=dashed)
     for c in centres:
-        if np.min(np.hypot(c[:, 0] - cx, c[:, 1] - cy)) < 120: view.line(c, (200, 200, 200), 1, dashed=True)
+        if np.min(np.hypot(c[:, 0] - cx, c[:, 1] - cy)) < 120: view.line(c, (105, 105, 110), 1, dashed=True)
     egop = footprint(st, av.bbox); hit = False
     chaos_xy = np.array([ag.state[:2] for ag in sim.agents if str(ag.id).startswith('chaos')]).reshape(-1, 2)
     for ag in sim.agents:
@@ -152,29 +152,33 @@ for step in range(n_steps):
         if abs(s2[0] - cx) < 15 and abs(s2[1] - cy) < 15 and egop.intersects(footprint(s2, ag.bbox)): hit = True
     if hit and not in_contact: contacts += 1
     in_contact = hit; live.step(v, hit, float(av.ctrl[0]) if (av.ctrl is not None and getattr(av, 'is_enable', False)) else None)
-    if last_tree is not None:       # MIND's ego trajectory tree (one line per leaf) and the predicted futures of the other cars
+    if last_tree is not None:       # MIND: scenario tree = other cars' futures per branch (orange, opacity = branch probability); ego trajectory tree = one line per leaf (blue, same opacity)
         try:
+            probs = []
             for tree in last_tree[0]:
                 for leaf in tree.get_leaf_nodes():
-                    node = leaf; full = {}
+                    node = leaf; full = {}; pr = float(np.asarray(leaf.data[0]).ravel()[0]); probs.append(pr)
                     while True:
                         prob, trajs, covs, tgt = node.data
                         for kk, tr in enumerate(trajs[1:]): full[kk] = tr if kk not in full else np.concatenate((tr, full[kk]), 0)
                         if node.parent_key is None: break
                         node = tree.get_node(node.parent_key)
                     for tr in full.values():
-                        if len(tr) > 1: view.line(tr, (120, 190, 220), 2)
+                        if len(tr) > 1: view.line(tr, (255, 150, 30), 3 if pr > 0.5 else 2, alpha=40 + 215 * pr)
             for tree in last_tree[1]:
-                for leaf_key in tree.leaves: view.line(np.array([n.data[0][:2] for n in tree.retrieve_nodes_to_root(leaf_key)])[::-1], (30, 60, 200), 3)
-        except Exception: pass
+                leaves = list(tree.leaves)
+                for li, leaf_key in enumerate(leaves):
+                    pr = probs[li] if li < len(probs) and len(probs) == len(leaves) else 1.0 / max(1, len(leaves))
+                    view.line(np.array([n.data[0][:2] for n in tree.retrieve_nodes_to_root(leaf_key)])[::-1], (90, 170, 255), 4 if pr > 0.5 else 2, alpha=60 + 195 * pr)
+        except Exception as e: pass
     view.box(cx, cy, yaw, av.bbox.l, av.bbox.w, (220, 60, 60) if not hit else (255, 0, 0))
     if last is not None: dist += math.hypot(cx - last[0], cy - last[1])
     last = (cx, cy)
     who = 'YOU drive' if a.driver == 'keyboard' else 'MIND drives'
     if tm is not None: who = f'MIND drives AV (red)   YOU drive car {sel[0]} (black), E = next   others: simple traffic'
     view.hud([f'MIND simulator  {who}  t = {sim.sim_time:5.1f} s   {v * 3.6:4.0f} km/h   acc {float(av.ctrl[0]) if av.ctrl is not None else 0:+.1f}   contacts {contacts}' + (f'   MIND {np.mean(plan_lat[-5:]):.1f} s/plan' if plan_lat else '') + ('   (replayed agents frozen after 11 s)' if sim.sim_time > 11 else ''),
-              'W/S A/D Space  +/- zoom  ESC quit   blue = replayed Argoverse agents   orange = chaos cars   dark blue = MIND trajectory tree   light blue = its predicted futures'])
-    view.panel(live.rows(), w=400)
+              'W/S A/D Space  +/- zoom  E hops  ESC quit   blue = MIND ego trajectory tree (opacity = branch probability)   orange lines = other cars as predicted per branch (fainter = less likely)   blue boxes = replayed agents'])
+    view.end_overlay(); view.panel(live.rows(), w=400)
     if a.snapshot and abs(sim.sim_time - a.selftest * 0.5) < DT: import pygame; pygame.image.save(view.screen, a.snapshot)
     view.flip(25)
 print(f'=== {a.driver} drove {sim.sim_time:.1f} s, {dist:.0f} m, {contacts} contacts; wall {time.time() - t_wall:.1f} s = {sim.sim_time / max(1e-6, time.time() - t_wall):.2f}x real time', flush=True)

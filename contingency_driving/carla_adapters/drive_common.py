@@ -41,7 +41,17 @@ class TopDown:
         pygame.init(); self.screen = pygame.display.set_mode(size); pygame.display.set_caption(title); self.font = pygame.font.SysFont('dejavusansmono', 16, bold=True)
         self.small = pygame.font.SysFont('dejavusansmono', 13); self.W, self.H = size; self.ppm = ppm; self.clock = pygame.time.Clock(); self.center = (0.0, 0.0); self.yaw = 0.0
 
-    def set_view(self, cx, cy, yaw, zoom=0): self.center = (cx, cy); self.yaw = yaw; self.scale = self.ppm * (1.25 ** zoom)
+    ROAD = (62, 62, 66); ROAD_EDGE = (95, 95, 100); LANE_MARK = (150, 150, 150); CROSSWALK = (120, 112, 90); BG = (205, 205, 200)
+
+    def set_view(self, cx, cy, yaw, zoom=0):
+        self.center = (cx, cy); self.yaw = yaw; self.scale = self.ppm * (1.25 ** zoom); self.overlay = None
+
+    def _ov(self):
+        if self.overlay is None: self.overlay = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
+        return self.overlay
+
+    def end_overlay(self):
+        if self.overlay is not None: self.screen.blit(self.overlay, (0, 0)); self.overlay = None
 
     def to_px(self, pts):
         """world (N,2) -> pixels; ego heading points up."""
@@ -56,11 +66,13 @@ class TopDown:
         else:
             srf = pygame.Surface((self.W, self.H), pygame.SRCALPHA); pygame.draw.polygon(srf, (*color, alpha), px.tolist(), width); self.screen.blit(srf, (0, 0))
 
-    def line(self, pts, color, width=1, dashed=False):
+    def line(self, pts, color, width=1, dashed=False, alpha=None):
+        """alpha (0-255) draws onto a per-frame overlay (call end_overlay() before the HUD)."""
         px = self.to_px(pts)
         if len(px) < 2: return
-        if not dashed: pygame.draw.lines(self.screen, color, False, px.tolist(), width); return
-        for i in range(0, len(px) - 1, 2): pygame.draw.line(self.screen, color, px[i].tolist(), px[i + 1].tolist(), width)
+        surf = self.screen if alpha is None else self._ov(); col = color if alpha is None else (*color[:3], int(max(0, min(255, alpha))))
+        if not dashed: pygame.draw.lines(surf, col, False, px.tolist(), width); return
+        for i in range(0, len(px) - 1, 2): pygame.draw.line(surf, col, px[i].tolist(), px[i + 1].tolist(), width)
 
     def box(self, x, y, yaw, length, width, color, outline=(20, 20, 20)):
         c, s = math.cos(yaw), math.sin(yaw); hl, hw = length / 2, width / 2

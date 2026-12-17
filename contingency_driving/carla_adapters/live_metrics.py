@@ -72,7 +72,7 @@ class NuPlanLive:
         if not all(in_drivable(float(cx), float(cy)) for cx, cy in corners): self.off_road_t += dt; self.drivable = 0.0
         # --- TTC: constant-velocity projection 3 s
         if v > 0.5:
-            ttc = 9.9
+            ttc = 9.9; others = [o for o in others if abs(o['x'] - x) < 45 and abs(o['y'] - y) < 45]
             for k in range(1, 31):
                 tt = k * 0.1; ex_, ey_ = x + v * math.cos(yaw) * tt, y + v * math.sin(yaw) * tt; epk = None
                 for o in others:

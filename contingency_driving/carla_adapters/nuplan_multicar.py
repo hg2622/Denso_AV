@@ -55,14 +55,18 @@ def viz_world(rec):
         for i, l in enumerate(leaves):
             n = min(len(l), len(best))
             if n and np.allclose(l[:n], best[:n], atol=1e-3): bi = i; break
-    preds = []
-    if bi is not None and 'agents' in rec:
+    preds = []   # (branch rank, [world polylines]) for the chosen branch and the next best ones: DTPP's futures of the other cars are CONDITIONED on the ego branch
+    if 'agents' in rec and len(leaves):
         from scipy.signal import savgol_filter
-        for tr in rec['agents'][bi]:
-            if np.abs(tr[:, :2]).sum() > 1e-3:
-                p = tr[:, :2]; p = savgol_filter(p, 15, 2, axis=0) if len(p) >= 15 else p   # DTPP regresses each step independently: ~0.3 m step noise, smoothed for display only
-                preds.append(W(p))
-    return dict(paths=[W(p) for p in rec.get('paths', [])], leaves=[W(l) for l in leaves], scores=rec['scores'], best=W(best) if best is not None else None, preds=preds)
+        order = list(np.argsort(-rec['scores'])); ranks = ([bi] if bi is not None else []) + [i for i in order if i != bi][:3]
+        for r, i in enumerate(ranks):
+            lines = []
+            for tr in rec['agents'][i]:
+                if np.abs(tr[:, :2]).sum() > 1e-3:
+                    p = tr[:, :2]; p = savgol_filter(p, 15, 2, axis=0) if len(p) >= 15 else p
+                    lines.append(W(p))
+            preds.append((r, lines))
+    return dict(paths=[W(p) for p in rec.get('paths', [])], leaves=[W(l) for l in leaves], scores=rec['scores'], best=W(best) if best is not None else None, preds=preds, best_idx=bi)
 
 
 def lane_polyline(lane, ahead=90.0, back=40.0):
