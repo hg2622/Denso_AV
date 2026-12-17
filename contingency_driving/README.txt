@@ -73,6 +73,9 @@ NATIVE RUNS (each method in its own simulator, untouched code and data)
 Drive yourself: nuplan_drive.py (you are the planner inside nuPlan's simulation, DTPP optionally shown as an advisor) and
   mind_drive.py (you are the AV inside MIND's simulator); drive_common.py holds the keyboard model and the pygame view.
   Both are 2D top-down views of real logged traffic, not 3D worlds. Rates in COMMANDS.txt §18.
+  Both carry a live score panel (live_metrics.py): nuPlan's closed-loop score with each term as the paper's evaluation computes it
+  (and the official devkit engine runs on the finished episode), and the MIND paper's avgSpd / maxAbsAcc / rmsAcc. --driver dtpp
+  or --driver mind puts the algorithm at the wheel so you can watch its score form.
 
 BeTop  https://github.com/OpenDriveLab/BeTop   NeurIPS'24, Liu, Chen, Qiao, Lv, Li (OpenDriveLab / NTU)
   "Reasoning multi-agent behavioral topology" (braid theory over future trajectories; BeTopNet = prediction + planning)

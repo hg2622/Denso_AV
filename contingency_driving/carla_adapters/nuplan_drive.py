@@ -1,21 +1,21 @@
-"""Drive the ego yourself inside nuPlan's closed-loop simulation (keyboard), optionally with DTPP as an advisor.
+"""Drive inside nuPlan's closed-loop simulation with a LIVE score panel: you (keyboard) or DTPP at the wheel.
 
-    ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --types high_magnitude_speed --duration 40 --agents idm --advisor dtpp [--chaos all]
+    ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --driver keyboard --agents idm --advisor dtpp [--chaos all]
+    ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --driver dtpp --agents idm          (watch DTPP earn its score)
 
-What is nuPlan's: the scenario (real Las Vegas log + HD map + traffic lights), the other agents (replayed log or reactive IDM),
-the ego controller (perfect tracking of the planned trajectory, as in open-loop nuPlan), the simulation stepping (10 Hz).
-What is ours: KeyboardPlanner, an AbstractPlanner whose "plan" is a 1.2 s kinematic-bicycle roll-out of your pedal/steer
-inputs, so the simulator treats you like any planner; the pygame top-down view; optional chaos cars (nuplan_chaos.py);
-optional DTPP advisor (their planner run on the same inputs every --advisor-every ticks, its trajectory drawn in red).
-Rates: simulation and keyboard 10 Hz in simulation time (nuPlan's 0.1 s step), rendered at real time without the advisor;
-DTPP needs ~0.3 s per plan, so with --advisor dtpp it is evaluated every 3rd tick and wall-clock runs at ~0.7x (about 7 Hz).
+nuPlan's: scenario (real log + HD map + traffic lights), other agents (log replay / reactive IDM), ego controller (perfect
+tracking for the keyboard; the LQR + kinematic-bicycle two-stage controller for DTPP, as in their test.py), the simulation
+runner with nuPlan's METRIC ENGINE, so the official closed-loop score is computed at the end exactly as in the paper.
+Ours: KeyboardPlanner (a 1.2 s bicycle roll-out of your pedals/steer, handed to nuPlan like any planner), the pygame view,
+the live panel (live_metrics.NuPlanLive: running versions of the same metrics and the same weights), chaos cars, the advisor.
+Rates: 10 Hz simulation/keyboard (nuPlan's 0.1 s step); real time with the keyboard; DTPP at the wheel or as advisor costs
+~0.3 s per plan -> ~0.6x real time. ESC: the ego brakes and the rest of the scenario fast-forwards so the official table prints.
 """
-import argparse, contextlib, io, math, os, sys, threading, time
+import argparse, contextlib, datetime, glob, io, math, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); DTPP = os.path.abspath(os.path.join(HERE, '..', 'DTPP')); NUP = os.path.abspath(os.path.join(HERE, '..', 'nuplan', 'hf', 'nuplan_data'))
 sys.path.insert(0, HERE); sys.path.insert(0, DTPP); os.chdir(DTPP)
 os.environ.setdefault('NUPLAN_DATA_ROOT', NUP); os.environ.setdefault('NUPLAN_MAPS_ROOT', os.path.join(NUP, 'maps')); os.environ.setdefault('NUPLAN_EXP_ROOT', os.path.join(DTPP, 'testing_log'))
 import numpy as np
-from shapely.geometry import Polygon as ShPoly
 from nuplan.common.actor_state.ego_state import EgoState
 from nuplan.common.actor_state.state_representation import StateSE2, StateVector2D, TimePoint, Point2D
 from nuplan.common.actor_state.vehicle_parameters import get_pacifica_parameters
@@ -24,30 +24,39 @@ from nuplan.planning.simulation.planner.abstract_planner import AbstractPlanner
 from nuplan.planning.simulation.observation.observation_type import DetectionsTracks
 from nuplan.planning.simulation.trajectory.interpolated_trajectory import InterpolatedTrajectory
 from nuplan.planning.simulation.controller.perfect_tracking import PerfectTrackingController
+from nuplan.planning.simulation.controller.two_stage_controller import TwoStageController
+from nuplan.planning.simulation.controller.tracker.lqr import LQRTracker
+from nuplan.planning.simulation.controller.motion_model.kinematic_bicycle import KinematicBicycleModel
 from nuplan.planning.simulation.observation.tracks_observation import TracksObservation
 from nuplan.planning.simulation.observation.idm_agents import IDMAgents
 from nuplan.planning.simulation.simulation_time_controller.step_simulation_time_controller import StepSimulationTimeController
 from nuplan.planning.simulation.simulation import Simulation
 from nuplan.planning.simulation.simulation_setup import SimulationSetup
+from nuplan.planning.simulation.runner.simulations_runner import SimulationRunner
 from nuplan.planning.simulation.callback.multi_callback import MultiCallback
+from nuplan.planning.simulation.callback.metric_callback import MetricCallback
+from nuplan.planning.simulation.main_callback.metric_aggregator_callback import MetricAggregatorCallback
+from nuplan.planning.simulation.main_callback.metric_file_callback import MetricFileCallback
+from nuplan.planning.simulation.main_callback.multi_main_callback import MultiMainCallback
 from nuplan.planning.scenario_builder.scenario_filter import ScenarioFilter
 from nuplan.planning.scenario_builder.nuplan_db.nuplan_scenario_builder import NuPlanScenarioBuilder
 from nuplan.planning.scenario_builder.nuplan_db.nuplan_scenario_utils import ScenarioMapping
 from nuplan.planning.utils.multithreading.worker_parallel import SingleMachineParallelExecutor
-from common_utils import get_scenario_map, get_filter_parameters  # DTPP's
+from common_utils import get_scenario_map, get_filter_parameters, build_metrics_engine, build_metrics_aggregators  # DTPP's
 from drive_common import KeyState, TopDown, bicycle_step
+from live_metrics import NuPlanLive
 
 ap = argparse.ArgumentParser()
+ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'dtpp']); ap.add_argument('--controller', default='', choices=['', 'perfect', 'lqr'], help='default: perfect for keyboard, lqr for dtpp (their test)')
 ap.add_argument('--types', default='high_magnitude_speed'); ap.add_argument('--index', type=int, default=0, help='which of the matching scenarios')
-ap.add_argument('--duration', type=float, default=40.0, help='seconds of log to drive (the scenario is cut to this length)')
-ap.add_argument('--agents', default='idm', choices=['replay', 'idm'], help='other cars: replay the log or reactive IDM drivers')
-ap.add_argument('--chaos', default='', help='scripted chaos cars (all | comma list), see chaos_scripts.py'); ap.add_argument('--no_log_agents', action='store_true')
+ap.add_argument('--duration', type=float, default=30.0, help='seconds of log to drive (the scenario is cut to this length; the paper uses 15)')
+ap.add_argument('--agents', default='idm', choices=['replay', 'idm']); ap.add_argument('--chaos', default='', help='scripted chaos cars (all | comma list)'); ap.add_argument('--no_log_agents', action='store_true')
 ap.add_argument('--advisor', default='none', choices=['none', 'dtpp']); ap.add_argument('--advisor-every', type=int, default=3)
-ap.add_argument('--fps', type=float, default=10.0); ap.add_argument('--ppm', type=float, default=7.0, help='pixels per metre')
-ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds and exit (no window)'); ap.add_argument('--snapshot', default='', help='save a frame (png) halfway through a selftest')
+ap.add_argument('--fps', type=float, default=10.0); ap.add_argument('--ppm', type=float, default=7.0)
+ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds, then brake and fast-forward (no window)'); ap.add_argument('--snapshot', default='')
 a = ap.parse_args()
 if a.selftest: os.environ['SDL_VIDEODRIVER'] = 'dummy'
-DT = 0.1; VP = get_pacifica_parameters()
+DT = 0.1; VP = get_pacifica_parameters(); controller = a.controller or ('lqr' if a.driver == 'dtpp' else 'perfect')
 
 # ---- scenario (duration overridden)
 smap = get_scenario_map()
@@ -56,20 +65,20 @@ builder = NuPlanScenarioBuilder(os.path.join(NUP, 'nuplan-v1.1', 'splits', 'mini
 params = list(get_filter_parameters(None, None)); params[0] = a.types.split(',')
 scenarios = builder.get_scenarios(ScenarioFilter(*params), SingleMachineParallelExecutor(use_process_pool=False))
 assert scenarios, 'no scenario of that type in the mini log'; scenario = scenarios[min(a.index, len(scenarios) - 1)]
-print(f'{len(scenarios)} scenarios of {a.types}; driving #{a.index}: {scenario.scenario_type} {scenario.token} ({scenario.get_number_of_iterations()} steps of {DT} s)', flush=True)
+print(f'{len(scenarios)} scenarios of {a.types}; #{a.index}: {scenario.scenario_type} {scenario.token} ({scenario.get_number_of_iterations()} steps of {DT} s); driver {a.driver}, controller {controller}', flush=True)
 
 
 class KeyboardPlanner(AbstractPlanner):
     def __init__(self, keys): self.keys = keys; self.steer_angle = 0.0
     def name(self): return 'keyboard'
     def observation_type(self): return DetectionsTracks
-    def initialize(self, initialization): self.init = initialization
+    def initialize(self, initialization): pass
     def compute_planner_trajectory(self, current_input):
         ego, _ = current_input.history.current_state; k = self.keys
         x, y, yaw = ego.rear_axle.x, ego.rear_axle.y, ego.rear_axle.heading; v = ego.dynamic_car_state.rear_axle_velocity_2d.x
-        acc = 3.0 * k.throttle - 6.0 * k.brake - (8.0 if k.handbrake else 0.0) - 0.15 - 0.004 * v * v          # pedals + rolling/air drag
+        acc = 3.0 * k.throttle - 6.0 * k.brake - (8.0 if k.handbrake else 0.0) - 0.15 - 0.004 * v * v
         if v < 0.05 and acc < 0: acc = 0.0
-        self.steer_angle = k.steer * 0.45 * (1.0 / (1.0 + 0.08 * v))                                             # less tyre angle at speed
+        self.steer_angle = k.steer * 0.45 / (1.0 + 0.08 * v)
         t0 = ego.time_point.time_us; states = [ego]
         for i in range(1, 13):
             x, y, yaw, v = bicycle_step(x, y, yaw, v, acc, self.steer_angle, DT, VP.wheel_base)
@@ -77,71 +86,116 @@ class KeyboardPlanner(AbstractPlanner):
         return InterpolatedTrajectory(states)
 
 
-keys = KeyState(); planner = KeyboardPlanner(keys)
+class LivePlanner(AbstractPlanner):
+    """Wraps the real planner (keyboard or DTPP): on every nuPlan planning call it polls the keys, renders the view and updates
+    the live metrics, so nuPlan's own SimulationRunner (with its metric callbacks) drives the loop."""
+    def __init__(self, inner, advisor, keys, view, live):
+        self.inner, self.advisor, self.keys, self.view, self.live = inner, advisor, keys, view, live; self.step = 0; self.adv_pts = None; self.adv_lat = []; self.lat = []
+        self.finishing = False; self.cache = {}; self.t_wall = time.time(); self.dist = 0.0; self.last = None
+    def name(self): return 'live_' + self.inner.name()
+    def observation_type(self): return DetectionsTracks
+    def initialize(self, initialization):
+        self.inner.initialize(initialization)
+        if self.advisor is not None: self.advisor.initialize(initialization)
+    def map_cells(self, cx, cy):
+        key = (round(cx / 40), round(cy / 40))
+        if key not in self.cache:
+            objs = m.get_proximal_map_objects(Point2D(cx, cy), 140.0, [SemanticMapLayer.LANE, SemanticMapLayer.LANE_CONNECTOR, SemanticMapLayer.CROSSWALK])
+            lanes = objs[SemanticMapLayer.LANE] + objs[SemanticMapLayer.LANE_CONNECTOR]
+            self.cache[key] = ([np.array(o.polygon.exterior.coords) for o in lanes], [np.array([[p.x, p.y] for p in o.baseline_path.discrete_path]) for o in lanes], [np.array(o.polygon.exterior.coords) for o in objs[SemanticMapLayer.CROSSWALK]])
+        return self.cache[key]
+    def compute_planner_trajectory(self, pin):
+        ego, det = pin.history.current_state; k = self.keys
+        if a.selftest:
+            on = self.step * DT < a.selftest * 0.7; k.throttle, k.brake, k.steer = (1.0, 0.0, 0.0) if on else (0.0, 1.0, 0.0)
+            if self.step * DT >= a.selftest: self.finishing = True
+        elif not self.finishing: k.poll(DT)
+        if k.quit and not self.finishing: self.finishing = True; print('ESC: braking and fast-forwarding to the end for the official metrics', flush=True)
+        if self.finishing: k.throttle, k.brake, k.steer = 0.0, 1.0, 0.0
+        t0 = time.time()
+        with contextlib.redirect_stdout(io.StringIO()): traj = self.inner.compute_trajectory(pin)
+        self.lat.append(time.time() - t0)
+        if self.advisor is not None and self.step % a.advisor_every == 0 and not self.finishing:
+            t0 = time.time()
+            with contextlib.redirect_stdout(io.StringIO()): adv = self.advisor.compute_trajectory(pin)
+            self.adv_lat.append(time.time() - t0); self.adv_pts = np.array([[s.center.x, s.center.y] for s in adv.get_sampled_trajectory()])
+        # ---- live metrics (same definitions/weights as the official engine, running)
+        cx, cy, yaw = ego.center.x, ego.center.y, ego.center.heading; v = ego.dynamic_car_state.rear_axle_velocity_2d.x
+        lane_h = None; lim = None; best = None
+        for layer in (SemanticMapLayer.LANE, SemanticMapLayer.LANE_CONNECTOR):      # several lanes/connectors overlap at intersections: take the one aligned with the ego
+            for lane in m.get_all_map_objects(Point2D(cx, cy), layer):
+                bp = lane.baseline_path.discrete_path; j = int(np.argmin([(p.x - cx) ** 2 + (p.y - cy) ** 2 for p in bp])); dh = abs(math.atan2(math.sin(bp[j].heading - yaw), math.cos(bp[j].heading - yaw)))
+                if best is None or dh < best[0]: best = (dh, bp[j].heading, lane.speed_limit_mps)
+            if best is not None: break
+        if best is not None: lane_h, lim = best[1], best[2]
+        others = [dict(x=o.center.x, y=o.center.y, yaw=o.center.heading, v=float(np.hypot(o.velocity.x, o.velocity.y)) if hasattr(o, 'velocity') else 0.0, length=o.box.length, width=o.box.width, token=str(o.track_token))
+                  for o in det.tracked_objects if o.tracked_object_type.name == 'VEHICLE']
+        self.live.step(dict(x=cx, y=cy, yaw=yaw, v=v, length=VP.length, width=VP.width), others, lambda x, y: m.is_in_layer(Point2D(x, y), SemanticMapLayer.DRIVABLE_AREA), lim, lane_h)
+        if self.last is not None: self.dist += math.hypot(cx - self.last[0], cy - self.last[1])
+        self.last = (cx, cy); self.step += 1
+        if self.finishing: return traj
+        # ---- render
+        view = self.view; view.set_view(cx, cy, yaw, k.zoom); view.screen.fill((238, 238, 234)); lanes, bases, cws = self.map_cells(cx, cy)
+        for p in lanes: view.poly(p, (216, 216, 216)); view.poly(p, (195, 195, 195), 1)
+        for b in bases: view.line(b, (180, 180, 180), 1, dashed=True)
+        for p in cws: view.poly(p, (235, 222, 180))
+        j = int(np.argmin(np.linalg.norm(expert - [cx, cy], axis=1))); view.line(expert[j:], (44, 160, 44), 2)
+        for tl in pin.traffic_light_data:
+            try: lc = m.get_map_object(str(tl.lane_connector_id), SemanticMapLayer.LANE_CONNECTOR); view.line(np.array([[p.x, p.y] for p in lc.baseline_path.discrete_path]), TL_COL.get(tl.status.name, (150, 150, 150)), 3)
+            except Exception: pass
+        for o in det.tracked_objects:
+            col = (255, 127, 14) if str(o.track_token).startswith('chaos') else ((31, 119, 180) if o.tracked_object_type.name == 'VEHICLE' else (148, 103, 189))
+            view.box(o.center.x, o.center.y, o.center.heading, o.box.length, o.box.width, col)
+        if self.adv_pts is not None: view.line(self.adv_pts, (214, 39, 40), 3)
+        own = np.array([[s.center.x, s.center.y] for s in traj.get_sampled_trajectory()]); view.line(own, (40, 40, 40) if a.driver == 'keyboard' else (214, 39, 40), 2 if a.driver == 'keyboard' else 3)
+        view.box(cx, cy, yaw, VP.length, VP.width, (220, 60, 60))
+        who = 'YOU drive' if a.driver == 'keyboard' else 'DTPP drives'
+        view.hud([f'nuPlan  {who}  t = {self.step * DT:5.1f} s   {v * 3.6:4.0f} km/h   agents: {"replay + chaos" if a.chaos else a.agents}   plan {np.mean(self.lat[-10:]):.2f} s' + (f'   advisor {np.mean(self.adv_lat[-5:]):.2f} s' if self.adv_lat else ''),
+                  'W/S A/D Space  +/- zoom  ESC ends (official nuPlan metrics printed)   black = your 1.2 s roll-out   red = DTPP trajectory   green = human driver   lane colours = traffic lights'])
+        view.panel(self.live.rows())
+        if a.snapshot and abs(self.step * DT - a.selftest * 0.5) < DT / 2: import pygame; pygame.image.save(view.screen, a.snapshot)
+        view.flip(a.fps)
+        return traj
+
+
+keys = KeyState(); m = scenario.map_api; expert = np.array([[s.center.x, s.center.y] for s in scenario.get_expert_ego_trajectory()])
+TL_COL = {'RED': (214, 39, 40), 'GREEN': (44, 160, 44), 'YELLOW': (255, 127, 14)}
+dtpp_planner = None
+if a.driver == 'dtpp' or a.advisor == 'dtpp':
+    import torch; torch.set_grad_enabled(False); from planner import Planner
+    dtpp_planner = Planner(model_path='base_model.pth', device='cuda')
+inner = KeyboardPlanner(keys) if a.driver == 'keyboard' else dtpp_planner
+advisor = dtpp_planner if (a.driver == 'keyboard' and a.advisor == 'dtpp') else None
+view = TopDown('nuPlan ' + ('keyboard drive' if a.driver == 'keyboard' else 'DTPP drives') + '  + live score', ppm=a.ppm)
+live = NuPlanLive(expert, DT); planner = LivePlanner(inner, advisor, keys, view, live)
 if a.chaos:
     from nuplan_chaos import ChaosObservation; from chaos_scripts import ChaosScripts
     obs = ChaosObservation(scenario, list(ChaosScripts.KINDS) if a.chaos == 'all' else a.chaos.split(','), keep_log_agents=not a.no_log_agents)
 elif a.agents == 'idm':
     obs = IDMAgents(target_velocity=10, min_gap_to_lead_agent=1.0, headway_time=1.5, accel_max=1.0, decel_max=2.0, scenario=scenario, open_loop_detections_types=['PEDESTRIAN', 'BARRIER', 'CZONE_SIGN', 'TRAFFIC_CONE', 'GENERIC_OBJECT'])
 else: obs = TracksObservation(scenario)
-sim = Simulation(simulation_setup=SimulationSetup(time_controller=StepSimulationTimeController(scenario), observations=obs, ego_controller=PerfectTrackingController(scenario), scenario=scenario), callback=MultiCallback([]))
-init = sim.initialize(); planner.initialize(init)
-advisor = None
-if a.advisor == 'dtpp':
-    import torch; torch.set_grad_enabled(False); from planner import Planner
-    advisor = Planner(model_path='base_model.pth', device='cuda'); advisor.initialize(init)
-
-m = scenario.map_api; expert = np.array([[s.center.x, s.center.y] for s in scenario.get_expert_ego_trajectory()])
-view = TopDown('nuPlan keyboard drive' + (' + DTPP advisor' if advisor else ''), ppm=a.ppm); cache = {}
-def map_cells(cx, cy):
-    key = (round(cx / 40), round(cy / 40))
-    if key not in cache:
-        objs = m.get_proximal_map_objects(Point2D(cx, cy), 140.0, [SemanticMapLayer.LANE, SemanticMapLayer.LANE_CONNECTOR, SemanticMapLayer.CROSSWALK])
-        lanes = objs[SemanticMapLayer.LANE] + objs[SemanticMapLayer.LANE_CONNECTOR]
-        cache[key] = ([np.array(o.polygon.exterior.coords) for o in lanes], [np.array([[p.x, p.y] for p in o.baseline_path.discrete_path]) for o in lanes], [np.array(o.polygon.exterior.coords) for o in objs[SemanticMapLayer.CROSSWALK]])
-    return cache[key]
-
-contacts = 0; in_contact = False; adv_pts = None; adv_lat = []; t_wall = time.time(); step = 0; dist = 0.0; last_xy = None
-adv_thread = None   # (a background-thread advisor aborted the process: DTPP's planner and the simulator share GEOS/torch objects)
-TL_COL = {'RED': (214, 39, 40), 'GREEN': (44, 160, 44), 'YELLOW': (255, 127, 14)}
-while sim.is_simulation_running():
-    pin = sim.get_planner_input(); ego, det = pin.history.current_state
-    if a.selftest: keys.throttle = 1.0 if step * DT < a.selftest * 0.7 else 0.0; keys.brake = 0.0 if step * DT < a.selftest * 0.7 else 1.0; keys.steer = 0.0
-    else: keys.poll(DT)
-    if keys.quit or (a.selftest and step * DT >= a.selftest): break
-    traj = planner.compute_trajectory(pin)
-    if advisor is not None and step % a.advisor_every == 0:
-        t0 = time.time()
-        with contextlib.redirect_stdout(io.StringIO()): adv = advisor.compute_trajectory(pin)
-        adv_lat.append(time.time() - t0); adv_pts = np.array([[s.center.x, s.center.y] for s in adv.get_sampled_trajectory()])
-    sim.propagate(traj); step += 1
-    # ---- render
-    cx, cy, yaw = ego.center.x, ego.center.y, ego.center.heading; view.set_view(cx, cy, yaw, keys.zoom); view.screen.fill((238, 238, 234))
-    lanes, bases, cws = map_cells(cx, cy)
-    for p in lanes: view.poly(p, (216, 216, 216)); view.poly(p, (195, 195, 195), 1)
-    for b in bases: view.line(b, (180, 180, 180), 1, dashed=True)
-    for p in cws: view.poly(p, (235, 222, 180))
-    j = int(np.argmin(np.linalg.norm(expert - [cx, cy], axis=1))); view.line(expert[j:], (44, 160, 44), 2)
-    for tl in pin.traffic_light_data:
-        try: lc = m.get_map_object(str(tl.lane_connector_id), SemanticMapLayer.LANE_CONNECTOR); view.line(np.array([[p.x, p.y] for p in lc.baseline_path.discrete_path]), TL_COL.get(tl.status.name, (150, 150, 150)), 3)
-        except Exception: pass
-    ego_poly = ShPoly([[p.x, p.y] for p in ego.car_footprint.oriented_box.all_corners()]); hit = False
-    for o in det.tracked_objects:
-        col = (255, 127, 14) if str(o.track_token).startswith('chaos') else ((31, 119, 180) if o.tracked_object_type.name == 'VEHICLE' else (148, 103, 189))
-        view.box(o.center.x, o.center.y, o.center.heading, o.box.length, o.box.width, col)
-        if o.tracked_object_type.name == 'VEHICLE' and ego_poly.intersects(ShPoly([[p.x, p.y] for p in o.box.all_corners()])): hit = True
-    if hit and not in_contact: contacts += 1
-    in_contact = hit
-    if adv_pts is not None: view.line(adv_pts, (214, 39, 40), 3)
-    own = np.array([[s.center.x, s.center.y] for s in traj.get_sampled_trajectory()]); view.line(own, (40, 40, 40), 2)
-    view.box(cx, cy, yaw, VP.length, VP.width, (220, 60, 60) if not hit else (255, 0, 0))
-    v = ego.dynamic_car_state.rear_axle_velocity_2d.x
-    if last_xy is not None: dist += math.hypot(cx - last_xy[0], cy - last_xy[1])
-    last_xy = (cx, cy)
-    view.hud([f'nuPlan keyboard drive  t = {step * DT:5.1f} s   {v * 3.6:4.0f} km/h   contacts {contacts}   agents: {a.agents if not a.chaos else "replay + chaos"}' + (f'   DTPP advisor {np.mean(adv_lat[-5:]):.2f} s/plan' if adv_lat else ''),
-              'W/S throttle-brake  A/D steer  Space handbrake  +/- zoom  ESC quit   black = your 1.2 s roll-out   red = what DTPP would do   green = the human driver   coloured lanes = traffic lights'])
-    if a.snapshot and abs(step * DT - a.selftest * 0.5) < DT / 2: import pygame; pygame.image.save(view.screen, a.snapshot)
-    view.flip(a.fps)
+if controller == 'lqr':
+    tracker = LQRTracker(q_longitudinal=[10.0], r_longitudinal=[1.0], q_lateral=[1.0, 10.0, 0.0], r_lateral=[1.0], discretization_time=0.1, tracking_horizon=10, jerk_penalty=1e-4, curvature_rate_penalty=1e-2, stopping_proportional_gain=0.5, stopping_velocity=0.2)
+    ego_controller = TwoStageController(scenario, tracker, KinematicBicycleModel(VP))
+else: ego_controller = PerfectTrackingController(scenario)
+# ---- nuPlan's metric engine + aggregator, exactly as DTPP's test.py wires them (experiment = closed-loop with the chosen agents)
+experiment = 'closed_loop_reactive_agents' if a.agents == 'idm' and not a.chaos else 'closed_loop_nonreactive_agents'
+out_dir = f"testing_log/{experiment}/live_{a.driver}/{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"; metric_dir = 'metrics'; agg_dir = 'aggregator_metric'
+engine = build_metrics_engine(experiment, out_dir, metric_dir)
+main_cb = MultiMainCallback([MetricFileCallback(metric_file_output_path=f'{out_dir}/{metric_dir}', scenario_metric_paths=[f'{out_dir}/{metric_dir}'], delete_scenario_metric_files=True),
+                             MetricAggregatorCallback(f'{out_dir}/{metric_dir}', build_metrics_aggregators(experiment, out_dir, agg_dir))])
+main_cb.on_run_simulation_start()
+sim = Simulation(simulation_setup=SimulationSetup(time_controller=StepSimulationTimeController(scenario), observations=obs, ego_controller=ego_controller, scenario=scenario), callback=MultiCallback([MetricCallback(metric_engine=engine)]))
+report = SimulationRunner(sim, planner).run()
+main_cb.on_run_simulation_end()
 import pygame; pygame.quit()
-print(f'=== drove {step * DT:.1f} s, {dist:.0f} m, {contacts} contacts; wall {time.time() - t_wall:.1f} s = {step * DT / max(1e-6, time.time() - t_wall):.2f}x real time' + (f'; DTPP advisor mean {np.mean(adv_lat):.2f} s' if adv_lat else ''), flush=True)
-sys.stdout.flush(); os._exit(0)   # skip interpreter teardown (torch/nuPlan worker threads abort on exit)
+s = live.scores()
+print(f'=== {a.driver} drove {planner.step * DT:.1f} s, {planner.dist:.0f} m; wall {time.time() - planner.t_wall:.1f} s' + (f'; DTPP mean {np.mean(planner.lat):.2f} s/plan' if a.driver == 'dtpp' else ''), flush=True)
+print(f'live panel at the end: score {s["score"]:.2f} | collision {s["collision"]:.1f} drivable {s["drivable"]:.0f} direction {s["direction"]:.1f} progress {s["progress"]:.2f} ttc {s["ttc"]:.0f} speed {s["speed"]:.2f} comfort {s["comfort"]:.0f}', flush=True)
+try:
+    import pandas as pd
+    f = sorted(glob.glob(f'{out_dir}/{agg_dir}/*.parquet'))[-1]; df = pd.read_parquet(f); row = df[df.scenario == 'final_score'].iloc[0]
+    cols = ['score', 'no_ego_at_fault_collisions', 'drivable_area_compliance', 'driving_direction_compliance', 'ego_is_making_progress', 'ego_progress_along_expert_route', 'time_to_collision_within_bound', 'speed_limit_compliance', 'ego_is_comfortable']
+    print('OFFICIAL nuPlan metrics (devkit engine, this run):'); [print(f'  {c:36s} {float(row[c]):.2f}') for c in cols if c in row]
+except Exception as e: print('official metrics unavailable:', e)
+sys.stdout.flush(); os._exit(0)

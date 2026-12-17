@@ -70,4 +70,14 @@ class TopDown:
             lab = (self.font if i == 0 else self.small).render(t, True, color); bg = pygame.Surface((lab.get_width() + 8, lab.get_height() + 2)); bg.set_alpha(150); bg.fill((0, 0, 0))
             self.screen.blit(bg, (6, 6 + 22 * i)); self.screen.blit(lab, (10, 8 + 22 * i))
 
+    def panel(self, rows, x0=None, y0=60, w=420):
+        """Score table: rows of (label, value text, score in [0,1] or None); the bar is green..red by score."""
+        x0 = self.W - w - 10 if x0 is None else x0; bg = pygame.Surface((w, 24 * len(rows) + 12)); bg.set_alpha(170); bg.fill((0, 0, 0)); self.screen.blit(bg, (x0, y0))
+        for i, (lab, val, sc) in enumerate(rows):
+            y = y0 + 6 + 24 * i; f = self.font if i == 0 else self.small
+            self.screen.blit(f.render(lab, True, (235, 235, 235)), (x0 + 8, y))
+            if sc is not None:
+                col = (int(220 * (1 - sc)), int(200 * sc), 40); pygame.draw.rect(self.screen, (60, 60, 60), (x0 + w - 150, y + 4, 60, 12)); pygame.draw.rect(self.screen, col, (x0 + w - 150, y + 4, int(60 * max(0.0, min(1.0, sc))), 12))
+            self.screen.blit(f.render(val, True, (255, 230, 90)), (x0 + w - 84, y))
+
     def flip(self, fps): pygame.display.flip(); return self.clock.tick(fps)

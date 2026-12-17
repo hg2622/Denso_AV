@@ -1,6 +1,8 @@
-"""Drive the AV yourself inside MIND's Argoverse 2 closed-loop simulator (keyboard).
+"""Drive inside MIND's Argoverse 2 closed-loop simulator with a live panel of the MIND paper's metrics: you (keyboard) or MIND at the wheel.
 
     ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_drive.py --config configs/demo_4.json [--chaos all] [--duration 20]
+    ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_drive.py --config configs/demo_4.json --driver mind   (MIND drives; 3-6 s per plan, so the view advances in jumps)
+Panel: avgSpd, maxAbsAcc, rmsAcc = the three closed-loop metrics of the MIND paper (Argoverse 2 simulator), running values.
 
 What is theirs: the Simulator (Argoverse 2 scenario + HD map, replayed agents at 0.02 s), the AV's kinematic bicycle model
 (kine_propagate with their VehicleParam limits: 15 m/s, 45 deg steer, 6 m/s^2). What is ours: KeyboardAgent, a CustomizedAgent
@@ -19,9 +21,10 @@ from shapely.geometry import Polygon as ShPoly
 from simulator import Simulator
 from agent import CustomizedAgent, NonReactiveAgent, MINDAgent
 from drive_common import KeyState, TopDown
+from live_metrics import MindLive
 
 ap = argparse.ArgumentParser(); ap.add_argument('--config', required=True); ap.add_argument('--duration', type=float, default=20.0)
-ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
+ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'mind']); ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
 ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds and exit'); ap.add_argument('--snapshot', default='')
 a = ap.parse_args()
 if a.selftest: os.environ['SDL_VIDEODRIVER'] = 'dummy'
@@ -41,9 +44,12 @@ class KeyboardAgent(CustomizedAgent):
 
 sim = Simulator(a.config); sim.init_sim(); keys = KeyState(); KeyboardAgent.keys = keys
 # swap the MIND AV for the keyboard AV (same id, log history, bbox, colour, kinematic parameters)
-av_old = next(x for x in sim.agents if isinstance(x, MINDAgent)); av = KeyboardAgent()
-for f in ('id', 'type', 'clr', 'bbox', 'traj_info', 'traj_type', 'traj_cat', 'rec_step', 'max_step', 'lcl_smp', 'state', 'timestep', 'veh_param'): setattr(av, f, getattr(av_old, f))
-av.set_enable_timestep(0.5); sim.agents[sim.agents.index(av_old)] = av
+av_old = next(x for x in sim.agents if isinstance(x, MINDAgent))
+if a.driver == 'keyboard':
+    av = KeyboardAgent()
+    for f in ('id', 'type', 'clr', 'bbox', 'traj_info', 'traj_type', 'traj_cat', 'rec_step', 'max_step', 'lcl_smp', 'state', 'timestep', 'veh_param'): setattr(av, f, getattr(av_old, f))
+    av.set_enable_timestep(0.5); sim.agents[sim.agents.index(av_old)] = av
+else: av = av_old      # MIND drives (their agent, enable time from the config)
 if a.chaos:
     import mind_chaos; from chaos_scripts import Centreline, ChaosScripts
     kinds = list(ChaosScripts.KINDS) if a.chaos == 'all' else a.chaos.split(',')
@@ -60,7 +66,7 @@ for lid, seg in sm.vector_lane_segments.items():
     bounds.append((np.asarray(seg.left_lane_boundary.xyz)[:, :2], 'DASH' in str(seg.left_mark_type) or 'NONE' in str(seg.left_mark_type)))
     bounds.append((np.asarray(seg.right_lane_boundary.xyz)[:, :2], 'DASH' in str(seg.right_mark_type) or 'NONE' in str(seg.right_mark_type)))
     centres.append(np.asarray(sm.get_lane_segment_centerline(lid))[:, :2])
-view = TopDown('MIND simulator keyboard drive', ppm=a.ppm); DT = sim.sim_step; n_steps = int(a.duration / DT)
+view = TopDown('MIND simulator ' + ('keyboard drive' if a.driver == 'keyboard' else 'MIND drives') + '  + live metrics', ppm=a.ppm); DT = sim.sim_step; n_steps = int(a.duration / DT); live = MindLive(DT); plan_lat = []; last_tree = None
 contacts = 0; in_contact = False; t_wall = time.time(); dist = 0.0; last = None
 def footprint(st, bbox):
     c, s = math.cos(st[3]), math.sin(st[3]); hl, hw = bbox.l / 2, bbox.w / 2
@@ -70,11 +76,19 @@ for step in range(n_steps):
     else: keys.poll(DT)
     if keys.quit or (a.selftest and step * DT >= a.selftest): break
     # ---- their run_sim body (observations, triggers, stepping), with the AV planned by the keyboard
+    obs = [x.observe() for x in sim.agents if (isinstance(x, NonReactiveAgent) and x.is_valid()) or isinstance(x, CustomizedAgent)]
     for ag in sim.agents:
         if isinstance(ag, CustomizedAgent):
             ag.check_enable(sim.sim_time); rec, pl = ag.check_trigger(sim.sim_time)
             if rec: ag.step()
-            if pl and ag.is_enable: ag.plan()
+            if pl:
+                ag.update_observation(obs)
+                if ag.is_enable:
+                    t0 = time.time()
+                    try: ok, res = ag.plan()
+                    except AssertionError: ok, res = False, None
+                    if a.driver == 'mind': plan_lat.append(time.time() - t0)
+                    if ok and res is not None: last_tree = res
         elif isinstance(ag, NonReactiveAgent): ag.step()
         ag.update_state(DT)
     sim.sim_time += DT
@@ -95,12 +109,30 @@ for step in range(n_steps):
         view.box(float(s2[0]), float(s2[1]), float(s2[3]), ag.bbox.l, ag.bbox.w, col)
         if abs(s2[0] - cx) < 15 and abs(s2[1] - cy) < 15 and egop.intersects(footprint(s2, ag.bbox)): hit = True
     if hit and not in_contact: contacts += 1
-    in_contact = hit
+    in_contact = hit; live.step(v, hit, float(av.ctrl[0]) if (av.ctrl is not None and getattr(av, 'is_enable', False)) else None)
+    if last_tree is not None:       # MIND's ego trajectory tree (one line per leaf) and the predicted futures of the other cars
+        try:
+            for tree in last_tree[0]:
+                for leaf in tree.get_leaf_nodes():
+                    node = leaf; full = {}
+                    while True:
+                        prob, trajs, covs, tgt = node.data
+                        for kk, tr in enumerate(trajs[1:]): full[kk] = tr if kk not in full else np.concatenate((tr, full[kk]), 0)
+                        if node.parent_key is None: break
+                        node = tree.get_node(node.parent_key)
+                    for tr in full.values():
+                        if len(tr) > 1: view.line(tr, (120, 190, 220), 2)
+            for tree in last_tree[1]:
+                for leaf_key in tree.leaves: view.line(np.array([n.data[0][:2] for n in tree.retrieve_nodes_to_root(leaf_key)])[::-1], (30, 60, 200), 3)
+        except Exception: pass
     view.box(cx, cy, yaw, av.bbox.l, av.bbox.w, (220, 60, 60) if not hit else (255, 0, 0))
     if last is not None: dist += math.hypot(cx - last[0], cy - last[1])
     last = (cx, cy)
-    view.hud([f'MIND simulator keyboard drive  t = {sim.sim_time:5.1f} s   {v * 3.6:4.0f} km/h   acc {av.ctrl[0] if av.ctrl is not None else 0:+.1f}   contacts {contacts}' + ('   (replayed agents frozen after 11 s)' if sim.sim_time > 11 else ''),
-              'W/S throttle-brake  A/D steer  Space handbrake  +/- zoom  ESC quit   blue = replayed Argoverse agents   orange = scripted chaos cars'])
+    who = 'YOU drive' if a.driver == 'keyboard' else 'MIND drives'
+    view.hud([f'MIND simulator  {who}  t = {sim.sim_time:5.1f} s   {v * 3.6:4.0f} km/h   acc {float(av.ctrl[0]) if av.ctrl is not None else 0:+.1f}   contacts {contacts}' + (f'   MIND {np.mean(plan_lat[-5:]):.1f} s/plan' if plan_lat else '') + ('   (replayed agents frozen after 11 s)' if sim.sim_time > 11 else ''),
+              'W/S A/D Space  +/- zoom  ESC quit   blue = replayed Argoverse agents   orange = chaos cars   dark blue = MIND trajectory tree   light blue = its predicted futures'])
+    view.panel(live.rows(), w=400)
     if a.snapshot and abs(sim.sim_time - a.selftest * 0.5) < DT: import pygame; pygame.image.save(view.screen, a.snapshot)
     view.flip(25)
-print(f'=== drove {sim.sim_time:.1f} s, {dist:.0f} m, {contacts} contacts; wall {time.time() - t_wall:.1f} s = {sim.sim_time / max(1e-6, time.time() - t_wall):.2f}x real time', flush=True)
+print(f'=== {a.driver} drove {sim.sim_time:.1f} s, {dist:.0f} m, {contacts} contacts; wall {time.time() - t_wall:.1f} s = {sim.sim_time / max(1e-6, time.time() - t_wall):.2f}x real time', flush=True)
+print('MIND paper metrics for this run: ' + ', '.join(f'{lab.split()[0]} {val}' for lab, val, _ in live.rows()[1:]), flush=True)

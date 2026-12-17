@@ -630,16 +630,22 @@ Open world (start the server with QUALITY=Low bash ~/carla_ws/carla_server.sh: t
         tailgater at 1 m) produced contacts in every run; those were the scripts' doing, so the events were staggered and made avoidable.
         MIND demo_1 is unusable for chaos (its AV crawls at 0.8 m/s through a pedestrian crossing); demos 4 (straight, AV up to 10 m/s)
         and 3 (fast, a 54 deg turn) are the chaos runs -> mind_av2_demo_{4,3}_chaos.mp4.
-      DRIVE YOURSELF in the native simulators (keyboard; pygame top-down view, ego-up; W/S A/D, Space handbrake, +/- zoom, ESC):
-        nuPlan: ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --types high_magnitude_speed --duration 40 --agents idm --advisor dtpp [--chaos all] [--index N]
-          You are a nuPlan planner (KeyboardPlanner: 1.2 s bicycle roll-out of your inputs); nuPlan moves the ego (perfect tracking), runs the
-          replayed or IDM agents, traffic lights, the HD map. --advisor dtpp draws what DTPP would do (red) from the same inputs.
-          Rates: 10 Hz simulation + keyboard (nuPlan's 0.1 s step), real time without the advisor; with the advisor (0.3 s/plan, every 3rd
-          tick) ~0.6x real time, i.e. ~6 Hz wall clock (--advisor-every 5 for ~8 Hz). 930 high_magnitude_speed scenarios in the mini log.
+      DRIVE / WATCH with a LIVE SCORE PANEL in the native simulators (pygame top-down, ego-up; W/S A/D, Space handbrake, +/- zoom, ESC):
+        nuPlan: ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --driver keyboard --agents idm --advisor dtpp [--chaos all] [--index N] [--duration 30]
+                ~/miniconda3/envs/nuplan/bin/python contingency_driving/carla_adapters/nuplan_drive.py --driver dtpp --agents idm        (DTPP at the wheel, LQR controller as in their test)
+          The loop is nuPlan's SimulationRunner with its METRIC ENGINE: the right-hand panel shows the running closed-loop score and every
+          term (live_metrics.NuPlanLive, same definitions + weights: multipliers no-at-fault-collision / drivable area / driving direction /
+          making progress; weighted progress 5, TTC 5, speed limit 4, comfort 2), and at the end the OFFICIAL devkit numbers print (they
+          matched the panel in the self-tests: keyboard crash run 0.00, DTPP run 1.00). ESC = brake + fast-forward so the official table prints.
+          Rates: 10 Hz simulation + keyboard (nuPlan's 0.1 s step), real time with the keyboard; DTPP (0.3 s/plan) at the wheel or as
+          advisor every 3rd tick -> ~0.6x real time (~6 Hz wall). 930 high_magnitude_speed scenarios in the mini log (--index).
         MIND:   ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_drive.py --config configs/demo_4.json [--chaos all] [--duration 20]
-          You replace the MIND AV (KeyboardAgent: their CustomizedAgent with plan() = your acc/steer, their kinematic bicycle + limits).
-          Rates: 50 Hz physics + keyboard (their 0.02 s step), 25 Hz render, real time. No live MIND advisor (3-6 s per plan would freeze
-          the view); replayed agents freeze after the scenario's 11 s. --selftest N runs either script headless for N s (CI check).
+                ~/miniconda3/envs/mind/bin/python contingency_driving/carla_adapters/mind_drive.py --config configs/demo_4.json --driver mind   (MIND drives, 3-6 s per plan: ~0.06x real time)
+          Keyboard = their CustomizedAgent with plan() = your acc/steer through their kinematic bicycle + limits. Panel = the MIND paper's
+          closed-loop metrics in their AV2 simulator: avgSpd (higher better), maxAbsAcc and rmsAcc (lower better; from the commanded
+          acceleration, clipped to their 6 m/s^2) + a contact count. MIND's trajectory tree and predicted futures are drawn when MIND drives.
+          Rates: 50 Hz physics + keyboard (their 0.02 s step), 25 Hz render. Replayed agents freeze after the scenario's 11 s.
+          --selftest N runs either script headless for N s (CI check).
     BeTop (NeurIPS'24 behavioural topology): NOT runnable - the repo releases only the WOMD prediction code, no weights (release 'womd'
       holds intention-cluster pkl files only), the nuPlan planning pipeline is not in the repo. Cloned for reference.
 
