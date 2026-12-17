@@ -25,13 +25,13 @@ from nuplan.planning.simulation.main_callback.multi_main_callback import MultiMa
 from nuplan.planning.simulation.main_callback.metric_summary_callback import MetricSummaryCallback
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--data_path', default=os.path.join(NUP, 'nuplan-v1.1', 'splits', 'mini')); ap.add_argument('--map_path', default=os.path.join(NUP, 'maps'))
+ap.add_argument('--split', default='mini'); ap.add_argument('--data_path', default=''); ap.add_argument('--map_path', default=os.path.join(NUP, 'maps'))
 ap.add_argument('--model_path', default='base_model.pth'); ap.add_argument('--test_type', default='closed_loop_reactive_agents')
 ap.add_argument('--device', default='cuda'); ap.add_argument('--scenarios_per_type', type=int, default=2); ap.add_argument('--types', default='', help='comma list to restrict scenario types')
 ap.add_argument('--limit_total', type=int, default=0)
 ap.add_argument('--chaos', default='', help='comma list of scripted cars (lead_brake,cut_in,tailgater,swerver,oncoming_drift or all) added around the ego; log agents replayed')
 ap.add_argument('--no_log_agents', action='store_true', help='with --chaos: only the scripted cars, no replayed traffic')
-args = ap.parse_args()
+args = ap.parse_args(); args.data_path = args.data_path or os.path.join(NUP, 'nuplan-v1.1', 'splits', args.split)
 
 experiment_name = args.test_type if not args.chaos else 'closed_loop_nonreactive_agents'; job_name = 'DTPP_planner' if not args.chaos else 'DTPP_chaos'; experiment = f"{experiment_name}/{job_name}/{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
 output_dir = f"testing_log/{experiment}"; simulation_dir = "simulation"; metric_dir = "metrics"; aggregator_metric_dir = "aggregator_metric"

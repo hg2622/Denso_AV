@@ -48,7 +48,8 @@ from live_metrics import NuPlanLive
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'dtpp']); ap.add_argument('--controller', default='', choices=['', 'perfect', 'lqr'], help='default: perfect for keyboard, lqr for dtpp (their test)')
-ap.add_argument('--types', default='high_magnitude_speed'); ap.add_argument('--index', type=int, default=0, help='which of the matching scenarios')
+ap.add_argument('--split', default='mini', help='mini (one Las Vegas log) | test (logs pulled from the test archive, with turns)'); ap.add_argument('--types', default='high_magnitude_speed'); ap.add_argument('--index', type=int, default=0, help='which of the matching scenarios')
+ap.add_argument('--turn-min-deg', type=float, default=0.0, help='keep only scenarios whose human path turns at least this much (e.g. 60 with --types traversing_intersection)')
 ap.add_argument('--duration', type=float, default=30.0, help='seconds of log to drive (the scenario is cut to this length; the paper uses 15)')
 ap.add_argument('--agents', default='idm', choices=['replay', 'idm']); ap.add_argument('--chaos', default='', help='scripted chaos cars (all | comma list)'); ap.add_argument('--no_log_agents', action='store_true')
 ap.add_argument('--advisor', default='none', choices=['none', 'dtpp']); ap.add_argument('--advisor-every', type=int, default=3)
@@ -61,10 +62,17 @@ DT = 0.1; VP = get_pacifica_parameters(); controller = a.controller or ('lqr' if
 # ---- scenario (duration overridden)
 smap = get_scenario_map()
 for k in smap: smap[k] = [float(a.duration), -3.0]
-builder = NuPlanScenarioBuilder(os.path.join(NUP, 'nuplan-v1.1', 'splits', 'mini'), os.path.join(NUP, 'maps'), None, None, 'nuplan-maps-v1.0', scenario_mapping=ScenarioMapping(scenario_map=smap, subsample_ratio_override=0.5))
+builder = NuPlanScenarioBuilder(os.path.join(NUP, 'nuplan-v1.1', 'splits', a.split), os.path.join(NUP, 'maps'), None, None, 'nuplan-maps-v1.0', scenario_mapping=ScenarioMapping(scenario_map=smap, subsample_ratio_override=0.5))
 params = list(get_filter_parameters(None, None)); params[0] = a.types.split(',')
 scenarios = builder.get_scenarios(ScenarioFilter(*params), SingleMachineParallelExecutor(use_process_pool=False))
-assert scenarios, 'no scenario of that type in the mini log'; scenario = scenarios[min(a.index, len(scenarios) - 1)]
+assert scenarios, f'no scenario of that type in split {a.split}'
+def turn_deg(sc):
+    hs = np.unwrap([st.center.heading for st in sc.get_expert_ego_trajectory()]); return float(np.degrees(hs[-1] - hs[0]))
+if a.turn_min_deg > 0:
+    turns = [(sc, turn_deg(sc)) for sc in scenarios]; scenarios = [sc for sc, d in turns if abs(d) >= a.turn_min_deg]
+    print(f'{len(scenarios)} of {len(turns)} scenarios turn >= {a.turn_min_deg:.0f} deg: ' + ', '.join(f'#{i} {d:+.0f}' for i, (sc, d) in enumerate([t for t in turns if abs(t[1]) >= a.turn_min_deg][:12])), flush=True)
+    assert scenarios, 'no turning scenario'
+scenario = scenarios[min(a.index, len(scenarios) - 1)]; print(f'human path heading change in this scenario: {turn_deg(scenario):+.0f} deg', flush=True)
 print(f'{len(scenarios)} scenarios of {a.types}; #{a.index}: {scenario.scenario_type} {scenario.token} ({scenario.get_number_of_iterations()} steps of {DT} s); driver {a.driver}, controller {controller}', flush=True)
 
 
