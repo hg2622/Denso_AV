@@ -18,7 +18,8 @@ class KeyState:
             if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE): self.quit = True
             if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS): self.zoom += 1
             if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_MINUS, pygame.K_KP_MINUS): self.zoom -= 1
-            if ev.type == pygame.KEYDOWN and pygame.K_0 <= ev.key <= pygame.K_9: self.select = ev.key - pygame.K_0   # hop onto car N (0 = the nuPlan ego)
+            if ev.type == pygame.KEYDOWN and pygame.K_0 <= ev.key <= pygame.K_9: self.select = ev.key - pygame.K_0   # hop onto car N
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_e: self.select = 'next'                                      # hop to the next car
         k = pygame.key.get_pressed()
         self.throttle = 1.0 if (k[pygame.K_w] or k[pygame.K_UP]) else 0.0
         self.brake = 1.0 if (k[pygame.K_s] or k[pygame.K_DOWN]) else 0.0

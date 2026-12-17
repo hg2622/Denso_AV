@@ -205,3 +205,21 @@ class MultiCarObservation(AbstractObservation):
             if c.idx != self.sel[0] and len(c.states) >= 3 and (self.n % self.every) == (c.idx % self.every): c.plan(iteration, tl)   # DTPP needs >= 3 history samples
         for c in self.cars: c.advance(self.keys if c.idx == self.sel[0] else None)
         self.n += 1; self.it = next_iteration.index
+
+
+class TrafficObservation(AbstractObservation):
+    """simple_traffic.SimpleTM cars as nuPlan agents (no log traffic): one on the keyboard (selection[0]), the rest IDM + lane changes."""
+    def __init__(self, scenario, tm, keys, selection):
+        self.scenario = scenario; self.tm = tm; self.keys = keys; self.sel = selection; self.it = 0; self.states = tm.step(0.0, None, -1, keys)
+    def reset(self): self.it = 0
+    def observation_type(self): return DetectionsTracks
+    def initialize(self): pass
+    def _agents(self, t_us):
+        out = []
+        for (x, y, h, v, vx, vy, idx) in self.states:
+            out.append(Agent(TrackedObjectType.VEHICLE, OrientedBox(StateSE2(x, y, h), 4.6, 1.9, 1.6), StateVector2D(vx, vy), SceneObjectMetadata(t_us, f'car_{idx}', 9200 + idx, f'car_{idx}')))
+        return out
+    def get_observation(self): return DetectionsTracks(TrackedObjects(self._agents(self.scenario.get_time_point(self.it).time_us)))
+    def update_observation(self, iteration, next_iteration, history):
+        ego, _ = history.current_state; v = ego.dynamic_car_state.rear_axle_velocity_2d.x
+        self.states = self.tm.step(DT, (ego.center.x, ego.center.y, v), self.sel[0], self.keys); self.it = next_iteration.index

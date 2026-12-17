@@ -22,11 +22,18 @@ from simulator import Simulator
 from agent import CustomizedAgent, NonReactiveAgent, MINDAgent
 from drive_common import KeyState, TopDown
 from live_metrics import MindLive
+from av2.datasets.motion_forecasting.data_schema import ObjectType
+from common.bbox import VehicleBBox
+from simple_traffic import SimpleTM
+from chaos_scripts import Centreline
+from shapely.geometry import Point as ShPoint
+from shapely.ops import unary_union
 
 ap = argparse.ArgumentParser(); ap.add_argument('--config', required=True); ap.add_argument('--duration', type=float, default=20.0)
-ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'mind']); ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
+ap.add_argument('--driver', default='keyboard', choices=['keyboard', 'mind']); ap.add_argument('--traffic', type=int, default=0, help='straight-road mode: MIND drives the AV, N simple cars around it, you hold one (E hops), no replayed agents'); ap.add_argument('--chaos', default='', help='all | comma list'); ap.add_argument('--no_log_agents', action='store_true'); ap.add_argument('--ppm', type=float, default=9.0)
 ap.add_argument('--selftest', type=float, default=0.0, help='headless: hold the throttle for N seconds and exit'); ap.add_argument('--snapshot', default='')
 a = ap.parse_args()
+if a.traffic: a.driver = 'mind'; a.no_log_agents = True
 if a.selftest: os.environ['SDL_VIDEODRIVER'] = 'dummy'
 
 
@@ -58,6 +65,29 @@ if a.chaos:
     chaos = [mind_chaos.ScriptedAgent(i, k) for i, k in enumerate(kinds)]; sim.agents += chaos
     for ag in chaos: ag.update_state(0.0)
 
+tm = None; sel = [0]
+if a.traffic:
+    import mind_chaos
+    sim.agents = [x for x in sim.agents if not isinstance(x, NonReactiveAgent) or isinstance(x, CustomizedAgent)]
+    cl = Centreline(np.asarray(av.traj_info[0], float)[:, :2]); smx = sim.smp.map_data
+    driv = unary_union([__import__('shapely.geometry', fromlist=['Polygon']).Polygon(np.asarray(d_.xyz)[:, :2]) for d_ in smx.vector_drivable_areas.values()])
+    s_av = cl.project(float(av.state[0]), float(av.state[1]))
+    offs = [o for o in (0.0, 3.5, -3.5) if driv.contains(ShPoint(*cl.pose(s_av + 10.0, o)[:2])) and driv.contains(ShPoint(*cl.pose(s_av + 40.0, o)[:2]))]
+    tm = SimpleTM(cl, offs or [0.0], a.traffic, s_av, float(av.state[2]), seed=0, wheelbase=av.veh_param.wb)
+    class TMAgent(NonReactiveAgent):
+        def __init__(self, idx): super().__init__(); self.idx = idx; self.id = f'car_{idx}'; self.type = ObjectType.VEHICLE; self.bbox = VehicleBBox(); self.clr = ('orange', 'darkorange'); self.timestep = 0.0; self.state = np.zeros(4, np.float32)
+        def is_valid(self): return True
+        def step(self): pass
+        def update_state(self, dt):
+            if self.idx == 0:   # the first TM agent advances the whole traffic manager once per tick
+                TMAgent.states = tm.step(dt, (float(av.state[0]), float(av.state[1]), float(av.state[2])), sel[0], keys)
+            x, y, h, v = TMAgent.states[self.idx][:4]; self.state = np.array([x, y, v, h], np.float32); self.timestep += dt
+    TMAgent.states = tm.step(0.0, (float(av.state[0]), float(av.state[1]), float(av.state[2])), -1, keys)
+    tm_agents = [TMAgent(i) for i in range(a.traffic)]
+    for ag in tm_agents: ag.update_state(0.0) if False else None; x, y, h, v = TMAgent.states[ag.idx][:4]; ag.state = np.array([x, y, v, h], np.float32)
+    sim.agents += tm_agents
+    print(f'traffic mode: {a.traffic} simple cars in lanes {offs}, you hold car 0, E hops; MIND drives the AV', flush=True)
+
 # ---- map primitives from their ArgoverseStaticMap
 sm = sim.smp.map_data
 drivable = [np.asarray(d.xyz)[:, :2] for d in sm.vector_drivable_areas.values()]
@@ -75,6 +105,10 @@ for step in range(n_steps):
     if a.selftest: keys.throttle = 1.0 if step * DT < a.selftest * 0.7 else 0.0; keys.brake = 0.0 if step * DT < a.selftest * 0.7 else 1.0
     else: keys.poll(DT)
     if keys.quit or (a.selftest and step * DT >= a.selftest): break
+    if tm is not None and keys.select is not None:
+        if keys.select == 'next': sel[0] = (sel[0] + 1) % len(tm.cars)
+        elif isinstance(keys.select, int) and keys.select < len(tm.cars): sel[0] = keys.select
+    keys.select = None
     # ---- their run_sim body (observations, triggers, stepping), with the AV planned by the keyboard
     obs = [x.observe() for x in sim.agents if (isinstance(x, NonReactiveAgent) and x.is_valid()) or isinstance(x, CustomizedAgent)]
     for ag in sim.agents:
@@ -93,7 +127,10 @@ for step in range(n_steps):
         ag.update_state(DT)
     sim.sim_time += DT
     if step % 2: continue        # render at 25 Hz
-    st = av.state; cx, cy, yaw, v = float(st[0]), float(st[1]), float(st[3]), float(st[2]); view.set_view(cx, cy, yaw, keys.zoom); view.screen.fill((238, 238, 234))
+    st = av.state; cx, cy, yaw, v = float(st[0]), float(st[1]), float(st[3]), float(st[2])
+    if tm is not None: kc = tm.cars[sel[0]]; view.set_view(kc.x, kc.y, kc.yaw, keys.zoom)
+    else: view.set_view(cx, cy, yaw, keys.zoom)
+    view.screen.fill((238, 238, 234))
     for p in drivable:
         if np.min(np.hypot(p[:, 0] - cx, p[:, 1] - cy)) < 160: view.poly(p, (216, 216, 216))
     for b, dashed in bounds:
@@ -105,6 +142,11 @@ for step in range(n_steps):
     for ag in sim.agents:
         if ag is av or not ((isinstance(ag, NonReactiveAgent) and ag.is_valid()) or isinstance(ag, CustomizedAgent)): continue
         s2 = ag.state; is_chaos = str(ag.id).startswith('chaos'); col = (255, 127, 14) if is_chaos else (31, 119, 180)
+        if tm is not None and str(ag.id).startswith('car_'):
+            col = (40, 40, 40) if ag.idx == sel[0] else (255, 140, 0); view.box(float(s2[0]), float(s2[1]), float(s2[3]), ag.bbox.l, ag.bbox.w, col)
+            px = view.to_px(np.array([[float(s2[0]), float(s2[1])]]))[0]; view.screen.blit(view.font.render(str(ag.idx), True, (255, 255, 255)), (px[0] - 5, px[1] - 9))
+            if egop.intersects(footprint(s2, ag.bbox)): hit = True
+            continue
         if not is_chaos and len(chaos_xy) and np.min(np.hypot(chaos_xy[:, 0] - s2[0], chaos_xy[:, 1] - s2[1])) < 9.0: continue   # replayed car sitting inside a scripted one: hidden (as in nuplan_chaos.py)
         view.box(float(s2[0]), float(s2[1]), float(s2[3]), ag.bbox.l, ag.bbox.w, col)
         if abs(s2[0] - cx) < 15 and abs(s2[1] - cy) < 15 and egop.intersects(footprint(s2, ag.bbox)): hit = True
@@ -129,6 +171,7 @@ for step in range(n_steps):
     if last is not None: dist += math.hypot(cx - last[0], cy - last[1])
     last = (cx, cy)
     who = 'YOU drive' if a.driver == 'keyboard' else 'MIND drives'
+    if tm is not None: who = f'MIND drives AV (red)   YOU drive car {sel[0]} (black), E = next   others: simple traffic'
     view.hud([f'MIND simulator  {who}  t = {sim.sim_time:5.1f} s   {v * 3.6:4.0f} km/h   acc {float(av.ctrl[0]) if av.ctrl is not None else 0:+.1f}   contacts {contacts}' + (f'   MIND {np.mean(plan_lat[-5:]):.1f} s/plan' if plan_lat else '') + ('   (replayed agents frozen after 11 s)' if sim.sim_time > 11 else ''),
               'W/S A/D Space  +/- zoom  ESC quit   blue = replayed Argoverse agents   orange = chaos cars   dark blue = MIND trajectory tree   light blue = its predicted futures'])
     view.panel(live.rows(), w=400)
